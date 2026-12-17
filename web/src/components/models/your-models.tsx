@@ -44,6 +44,8 @@ export interface OwnedModel {
   readonly searchText: string
   readonly unsupported: string | null
   readonly assessmentFailure: string | null
+  /** Portable: true until Measure has produced an Assessed serving state. */
+  readonly needsMeasure: boolean
   readonly failure: { readonly label: string; readonly summary: string; readonly detail: string | null; readonly severity: "error" | "warning" | "info" } | null
   readonly downloadFailure: string | null
   /** Optional multi-GPU execution summary shown in expanded Details (e.g. "2 GPUs · 50% / 50% · PCIe"). */
@@ -319,7 +321,11 @@ function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onP
     {model.quant.fits ? <PlacementBar quant={model.quant} />
       : model.unsupported !== null ? <p className="text-xs text-slate-500">{model.unsupported}</p>
       : model.assessmentFailure !== null ? <p className="text-xs text-red-600 dark:text-red-400">{model.assessmentFailure}</p>
-      : <p className="text-xs text-slate-500">{model.quant.measuring ? "Measuring how it runs on your machine…" : tightFit ? "Doesn’t fit at 32K context." : "Doesn’t fit on this computer"}</p>}
+      : <p className="text-xs text-slate-500">{model.quant.measuring
+        ? "Measuring how it runs on your machine…"
+        : model.needsMeasure
+          ? "Click Measure to assess this model on your machine (progress prints in the serve console)."
+          : tightFit ? "Doesn’t fit at 32K context." : "Doesn’t fit on this computer"}</p>}
     <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-xs">
       {rows.map(([label, value]) => <Fragment key={label}><dt className="shrink-0 text-slate-500">{label}</dt><dd className="flex min-w-0 items-center gap-2">{value}</dd></Fragment>)}
     </dl>

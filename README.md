@@ -37,10 +37,10 @@ How to build, run, and call the API: **[docs/portable.md](docs/portable.md)**.
 | Area | On `portable` |
 |------|----------------|
 | Portable home | Relocatable `run-portable.cmd` (`MAGNITUDE_HOME=%~dp0`), Windows Job via `magnitude-launcher.exe` |
-| Build / clean | `scripts/build-portable-cli-windows.ps1`, `scripts/clean-portable-windows.ps1` |
-| Publish artifact | Staged `release/portable-windows/` tree only (host tarballs discarded after staging) |
+| Build / clean | Incremental: `scripts/build-portable-cli-windows.ps1`; clean: `scripts/clean-portable-windows.ps1` |
+| Publish artifact | `scripts/build-release-portable-windows.ps1` → `release/dist/magnitude-portable-windows-*.zip` (extract-and-run; host tarballs discarded) |
 | Browser UI | Models + Settings + API (no Explore / HF / Desktop update chrome) |
-| On-demand assess | Load assesses that one model; no full-library force on config change |
+| On-demand Measure | Unassessed models show **Measure** (not Load); after Measure, **Load**; VRAM/RAM change returns to Measure. Progress on serve console + `.magnitude/logs/inference.log` |
 | Local file picks | Projector / chat-template Path choices with browser file picker |
 | OpenAI surface | `/inference/v1` + llama-style `/props`; provisional listing before Fits |
 

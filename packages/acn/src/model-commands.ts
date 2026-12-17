@@ -1,3 +1,4 @@
+import { HttpClient, HttpClientRequest } from "@effect/platform"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect"
 import {
   ModelIdSchema,
@@ -15,7 +16,7 @@ import {
   type ModelLoadPlan,
   type SlotId,
 } from "@magnitudedev/acn-protocol"
-import { IcnClient, IcnInstances } from "@magnitudedev/icn"
+import { IcnClient, IcnInstances, IcnProcess } from "@magnitudedev/icn"
 import { LocalModels } from "./local-models"
 import { ModelSlotController } from "./model-slot-controller"
 import { icnCommandFailure, type IcnCommandError } from "./icn-command-failure"
@@ -36,6 +37,7 @@ export interface ModelCommandsApi {
   readonly previewSlotLoad: (slotId: SlotId) => Effect.Effect<ModelLoadPlan, LocalInferenceError>
   readonly stopSlot: (slotId: SlotId) => Effect.Effect<{}, LocalInferenceError>
   readonly loadModel: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError | ModelVersionNotRunnable>
+  readonly assessModel: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError, IcnProcess | HttpClient.HttpClient>
   readonly stopModel: (modelId: ModelId) => Effect.Effect<{ readonly stopped: boolean }, LocalInferenceError>
   readonly stopActiveModel: Effect.Effect<{}, LocalInferenceError>
 }
@@ -196,6 +198,49 @@ export const ModelCommandsLive: Layer.Layer<
     loadModel: (modelId) => canonical(modelId).pipe(
       Effect.flatMap(runnable),
       Effect.flatMap((id) => requestLoad(id).pipe(Effect.mapError((cause) => modelCommandFailure("load", cause)))),
+    ),
+    assessModel: (modelId) => canonical(modelId).pipe(
+      Effect.flatMap(onThisComputer),
+      Effect.flatMap((id) => Effect.gen(function* () {
+        const icnProcess = yield* IcnProcess
+        const http = yield* HttpClient.HttpClient
+        const headers = icnProcess.clientOptions.headers ?? {}
+        const url = `${icnProcess.clientOptions.baseUrl}/api/v1/model-assessments/assess`
+        // Serve console (ACN stderr). ICN's own [portable] lines are echoed when echoOutput is on.
+        console.error(`[portable] Measure RPC → POST ${url} modelId=${id}`)
+        const prepared = yield* HttpClientRequest.post(url).pipe(
+          HttpClientRequest.setHeaders(headers),
+          HttpClientRequest.bodyJson({ modelId: id }),
+          Effect.mapError((cause) => new LocalModelMutationFailed({
+            code: "assessment_failed",
+            message: cause instanceof Error ? cause.message : String(cause),
+            retryable: false,
+          })),
+        )
+        const response = yield* http.execute(prepared).pipe(
+          Effect.tapError((cause) => Effect.sync(() => {
+            console.error(`[portable] Measure RPC transport failed modelId=${id}: ${cause instanceof Error ? cause.message : String(cause)}`)
+          })),
+          Effect.mapError((cause) => new LocalModelMutationFailed({
+            code: "assessment_failed",
+            message: cause instanceof Error ? cause.message : String(cause),
+            retryable: true,
+          })),
+        )
+        if (response.status < 200 || response.status >= 300) {
+          const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+          console.error(`[portable] Measure RPC HTTP ${response.status} modelId=${id}${body ? `: ${body}` : ""}`)
+          return yield* Effect.fail(new LocalModelMutationFailed({
+            code: "assessment_failed",
+            message: body.length > 0
+              ? `Measure failed for ${id} (HTTP ${response.status}): ${body}`
+              : `Measure failed for ${id} (HTTP ${response.status}).`,
+            retryable: response.status >= 500,
+          }))
+        }
+        console.error(`[portable] Measure RPC done modelId=${id} status=${response.status}`)
+        return {}
+      })),
     ),
     stopModel: (modelId) => canonical(modelId).pipe(Effect.flatMap(onThisComputer), Effect.flatMap(stopModel)),
     stopActiveModel: Effect.gen(function* () {

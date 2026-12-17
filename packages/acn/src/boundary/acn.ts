@@ -181,6 +181,9 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
       LoadLocalModel: ({ modelId }) =>
         observeRpcDefects("LoadLocalModel", modelCommands.loadModel(modelId)),
 
+      AssessLocalModel: ({ modelId }) =>
+        observeRpcDefects("AssessLocalModel", modelCommands.assessModel(modelId)),
+
       StopActiveLocalModel: () =>
         observeRpcDefects("StopActiveLocalModel", modelCommands.stopActiveModel),
 

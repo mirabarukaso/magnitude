@@ -20,20 +20,34 @@ The service binary (`magnitude-service`) embeds the web UI at compile time. CLI 
 
 Prerequisites: Visual Studio 2022 (C++), Rust (repo `rust-toolchain.toml`), Node, Bun 1.4.x, PowerShell 7, CMake/Ninja. **NSIS / Electron are not required.**
 
+Two scripts:
+
+| Script | Purpose |
+|--------|---------|
+| `scripts/build-portable-cli-windows.ps1` | **Local iteration** — incremental Rust (`target/release-<host>/` kept), portable-only artifacts (cli-only + icn-base), cached `node.lib` |
+| `scripts/build-release-portable-windows.ps1` | **Publish** — clean release inference build, stages once, ships only a portable zip |
+
 ```powershell
-# From the repo root
+# Local iteration (highest-ROI compile; stages a runnable tree)
 pwsh -NoProfile -File scripts/build-portable-cli-windows.ps1
 
 pwsh -NoProfile -File scripts/build-portable-cli-windows.ps1 `
   -PortableRoot D:\MagnitudeRuntime `
   -ModelsDirectory E:\Models\Magnitude
+
+# Release zip only (extract-and-run; can overwrite an old MAGNITUDE_HOME)
+pwsh -NoProfile -File scripts/build-release-portable-windows.ps1
+
+pwsh -NoProfile -File scripts/build-release-portable-windows.ps1 `
+  -ZipPath D:\dist\magnitude-portable.zip
 ```
 
 | Output | Meaning |
 |--------|---------|
-| `release/portable-windows/` (or `-PortableRoot`) | **Only deliverable** — ready-to-run tree (CLI, service, engine, `run-portable.cmd`) |
+| `release/portable-windows/` (or `-PortableRoot`) | Incremental script deliverable — ready-to-run tree |
+| `release/dist/magnitude-portable-windows-<version>-<host>.zip` | Release script deliverable — zip root is `cli/`, `.magnitude/`, `run-portable.cmd` |
 
-Host tarballs under `release/<host>/` are build intermediates and are **deleted after staging**. Ship by copying or zipping the portable root. Do not publish Desktop/NSIS packages.
+Host tarballs under `release/<host>/` are build intermediates and are **deleted after staging**. The release script also removes the staged tree unless `-KeepPortableRoot` is set. Do not publish Desktop/NSIS packages.
 
 ```powershell
 # Wipe release/ outputs (including default portable-windows staging)
@@ -46,7 +60,7 @@ pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -PortableRoot D:\Magnit
 pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -Deep
 ```
 
-**Build note:** the one-shot host release path deletes `inference/target/release-<host>/` before a full `cargo build --release`, and always Bun-compiles CLI and ACN (including a full `web/` build). Small code changes still take a long full rebuild if you re-run the portable script.
+**Build notes:** the incremental script passes `--incremental-inference --portable-only` so Cargo does not wipe `inference/target/release-<host>/` and host packaging skips unused cli/acn archives. The release script omits `--incremental-inference` (clean target) but still uses `--portable-only`. Both reuse a checksum-verified `node.lib` cache under `inference/target/node-lib/`. Bun still recompiles CLI/ACN (including `web/`) on each run.
 
 ## Layout and start
 
@@ -100,10 +114,13 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 - **No first-run “Start with a model”** onboarding screen on this branch.
 - **No Hugging Face:** CLI/ACN/engine reject hub search, pull, login, and OAuth.
 - **No Explore / recommend / families** on this branch.
-- **Assessment:** startup does **not** force a full-library assessment. Background pool stays idle until:
-  - `magnitude models assess` writes `<MAGNITUDE_DATA_DIR>/run-model-work` (starts the pool), or
-  - **Load** on a model runs **on-demand `assess_one`** for that model’s current context choice.
-- **DoesNotFit:** UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load.
+- **Assessment / Measure:**
+  - Unassessed rows show **Measure** (not Load). Click **Measure** to run on-demand `assess_one`.
+  - While the Measure RPC is in flight the row shows **Measuring…**; when it finishes, the row shows **Load** (standing hardware `Pending` no longer keeps Measuring).
+  - Changing VRAM/RAM rebuilds the assessment environment; assessed rows return to **Measure** for a fresh pass.
+  - Progress: serve console `[portable] Measure RPC …` (ACN) and `[portable] assess_one …` / `assess run_attempt …` (engine, echoed under portable). Copy also in `.magnitude/logs/inference.log`.
+  - `magnitude models assess` still writes `run-model-work` to start the background pool for the whole library.
+- **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load.
 - **Context:** portable UI and `setModelContext` allow any ladder rung; `fits` is advisory (“May not fit”), not a write lock.
 - **Projector / chat template:** Auto / None / Path (and Off for template); Path uses a local file picker in the browser UI.
 - Useful CLI: `magnitude models refresh` (relist only), `magnitude models assess`, `magnitude models list`.
@@ -112,8 +129,8 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 
 Opened by `serve` (embedded app):
 
-- **Models** — local list, Load/Stop, context / drafter / mmproj / chat-template / thinking controls
-- **Settings** — theme, model locations, network; no login-at-startup / hosted update / HF account rows
+- **Models** — local list, Measure/Load/Stop, context / drafter / mmproj / chat-template / thinking controls
+- **Settings** — theme, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
 - **API** — OpenAI-compatible access hints (Connections renamed for portable)
 
 No Explore page, no Popular on Hugging Face, no Desktop chrome, no Start-with-a-model onboarding.

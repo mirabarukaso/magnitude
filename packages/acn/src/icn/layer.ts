@@ -372,7 +372,9 @@ const makeProcess = (
       forceShutdownTimeout: Duration.seconds(1),
       outputLimitBytes: 256 * 1024,
       logFile: Option.some(join(dataDir, "logs", "inference.log")),
-      echoOutput: container,
+      // Container installs and portable serve both need ICN stderr on the owner console
+      // (Measure / assess_one eprintln lines). Desktop-in-LocalAppData keeps inference.log only.
+      echoOutput: container || isPortableRuntime(process.env),
     })
   ).pipe(Layer.provide(process.platform === "win32"
     ? WindowsIcnChildSpawner.pipe(Layer.provide(Layer.merge(

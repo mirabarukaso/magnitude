@@ -67,7 +67,12 @@ export const smokeHostArchives = async (
   icnArchivePath: string,
   icnArtifact: ReleaseArtifact,
   cliOnlyArchivePath: string,
-  options?: { readonly skipDesktopLifecycle?: boolean; readonly skipExecution?: boolean },
+  options?: {
+    readonly skipDesktopLifecycle?: boolean
+    readonly skipExecution?: boolean
+    /** Only verify cli-only + icn-base (portable Windows iteration / release). */
+    readonly portableOnly?: boolean
+  },
 ): Promise<void> => {
   const root = await mkdtemp(resolve(tmpdir(), `magnitude-${host.id}-`))
   try {
@@ -77,8 +82,11 @@ export const smokeHostArchives = async (
     await Promise.all([cliRoot, acnRoot, icnRoot, cliOnlyRoot].map((directory) =>
       mkdir(directory, { recursive: true, mode: 0o700 })
     ))
-    await run(["tar", "-xzf", cliArchivePath, "-C", cliRoot])
-    await run(["tar", "-xzf", acnArchivePath, "-C", acnRoot])
+    const portableOnly = options?.portableOnly === true
+    if (!portableOnly) {
+      await run(["tar", "-xzf", cliArchivePath, "-C", cliRoot])
+      await run(["tar", "-xzf", acnArchivePath, "-C", acnRoot])
+    }
     await run(["tar", "-xzf", icnArchivePath, "-C", icnRoot])
     await run(["tar", "-xzf", cliOnlyArchivePath, "-C", cliOnlyRoot])
 
@@ -93,30 +101,51 @@ export const smokeHostArchives = async (
     const cliOnlyFiles = (await readdir(cliOnlyRoot)).sort()
     if (JSON.stringify(cliOnlyFiles) !== JSON.stringify(cliOnlyPayloadPaths(host.id))) throw new Error(`${host.id} CLI-only archive has the wrong files`)
     await Promise.all([
-      access(resolve(cliRoot, `bin/magnitude-cli${extension}`)),
-      access(resolve(acnRoot, acnExecutableRelativePath(host.id))),
+      ...(portableOnly ? [] : [
+        access(resolve(cliRoot, `bin/magnitude-cli${extension}`)),
+        access(resolve(acnRoot, acnExecutableRelativePath(host.id))),
+      ]),
       ...inferenceRequiredPaths(host).map((path) => access(resolve(icnRoot, path))),
     ])
 
     if (host.id.startsWith("windows-")) {
       const expectedArchitecture = host.id === "windows-arm64-msvc" ? "arm64" : "x64"
       const requireSigned = (await Effect.runPromise(windowsSigning)).mode === "artifact-signing"
-      await verifyWindowsPeBinary(resolve(cliRoot, "bin/magnitude-cli.exe"), {
-        expectedArchitecture,
-        requireSigned,
-        requireEmbeddedSigned: requireSigned,
-        requireVersionInfo: true,
-        requireManifest: true,
-        expectedOriginalFilename: "magnitude-cli.exe",
-      })
-      await verifyWindowsPeBinary(resolve(acnRoot, acnExecutableRelativePath(host.id)), {
-        expectedArchitecture,
-        requireSigned,
-        requireEmbeddedSigned: requireSigned,
-        requireVersionInfo: true,
-        requireManifest: true,
-        expectedOriginalFilename: `${ACN_EXECUTABLE_NAME}.exe`,
-      })
+      if (!portableOnly) {
+        await verifyWindowsPeBinary(resolve(cliRoot, "bin/magnitude-cli.exe"), {
+          expectedArchitecture,
+          requireSigned,
+          requireEmbeddedSigned: requireSigned,
+          requireVersionInfo: true,
+          requireManifest: true,
+          expectedOriginalFilename: "magnitude-cli.exe",
+        })
+        await verifyWindowsPeBinary(resolve(acnRoot, acnExecutableRelativePath(host.id)), {
+          expectedArchitecture,
+          requireSigned,
+          requireEmbeddedSigned: requireSigned,
+          requireVersionInfo: true,
+          requireManifest: true,
+          expectedOriginalFilename: `${ACN_EXECUTABLE_NAME}.exe`,
+        })
+      } else {
+        await verifyWindowsPeBinary(resolve(cliOnlyRoot, "magnitude.exe"), {
+          expectedArchitecture,
+          requireSigned,
+          requireEmbeddedSigned: requireSigned,
+          requireVersionInfo: true,
+          requireManifest: true,
+          expectedOriginalFilename: "magnitude-cli.exe",
+        })
+        await verifyWindowsPeBinary(resolve(cliOnlyRoot, `${ACN_EXECUTABLE_NAME}.exe`), {
+          expectedArchitecture,
+          requireSigned,
+          requireEmbeddedSigned: requireSigned,
+          requireVersionInfo: true,
+          requireManifest: true,
+          expectedOriginalFilename: `${ACN_EXECUTABLE_NAME}.exe`,
+        })
+      }
       await verifyWindowsPeBinary(resolve(cliOnlyRoot, "magnitude-launcher.exe"), {
         expectedArchitecture,
         requireSigned,
@@ -144,31 +173,47 @@ export const smokeHostArchives = async (
       : canExecuteHost(host)
 
     if (executeRuntimeChecks) {
-      if (
-        (await run([
-          resolve(cliRoot, `bin/magnitude-cli${extension}`),
-          "--version",
-        ])).trim() !== version
-      ) throw new Error(`${host.id} CLI archive returned the wrong version`)
-      if (
-        (await run([
+      if (!portableOnly) {
+        if (
+          (await run([
+            resolve(cliRoot, `bin/magnitude-cli${extension}`),
+            "--version",
+          ])).trim() !== version
+        ) throw new Error(`${host.id} CLI archive returned the wrong version`)
+        if (
+          (await run([
+            resolve(acnRoot, acnExecutableRelativePath(host.id)),
+            "version",
+          ])).trim() !== version
+        ) throw new Error(`${host.id} ACN archive returned the wrong version`)
+        if (
+          Number((await run([
+            resolve(acnRoot, acnExecutableRelativePath(host.id)),
+            "coordination-revision",
+          ])).trim()) !== ACN_COORDINATION_REVISION
+        ) throw new Error(`${host.id} ACN archive returned the wrong coordination revision`)
+        if (!(await run([
           resolve(acnRoot, acnExecutableRelativePath(host.id)),
-          "version",
-        ])).trim() !== version
-      ) throw new Error(`${host.id} ACN archive returned the wrong version`)
+          "doctor",
+        ])).includes("ripgrep")) {
+          throw new Error(`${host.id} ACN archive has no working embedded ripgrep`)
+        }
+      }
       if ((await run([resolve(cliOnlyRoot, `magnitude${extension}`), "--version"])).trim() !== version) throw new Error(`${host.id} CLI-only CLI returned the wrong version`)
       if ((await run([resolve(cliOnlyRoot, `${ACN_EXECUTABLE_NAME}${extension}`), "version"])).trim() !== version) throw new Error(`${host.id} CLI-only service returned the wrong version`)
-      if (
-        Number((await run([
-          resolve(acnRoot, acnExecutableRelativePath(host.id)),
-          "coordination-revision",
-        ])).trim()) !== ACN_COORDINATION_REVISION
-      ) throw new Error(`${host.id} ACN archive returned the wrong coordination revision`)
-      if (!(await run([
-        resolve(acnRoot, acnExecutableRelativePath(host.id)),
-        "doctor",
-      ])).includes("ripgrep")) {
-        throw new Error(`${host.id} ACN archive has no working embedded ripgrep`)
+      if (portableOnly) {
+        if (
+          Number((await run([
+            resolve(cliOnlyRoot, `${ACN_EXECUTABLE_NAME}${extension}`),
+            "coordination-revision",
+          ])).trim()) !== ACN_COORDINATION_REVISION
+        ) throw new Error(`${host.id} CLI-only service returned the wrong coordination revision`)
+        if (!(await run([
+          resolve(cliOnlyRoot, `${ACN_EXECUTABLE_NAME}${extension}`),
+          "doctor",
+        ])).includes("ripgrep")) {
+          throw new Error(`${host.id} CLI-only service has no working embedded ripgrep`)
+        }
       }
 
       const declaration = resolve(icnRoot, "installation.json")
@@ -226,15 +271,23 @@ export const parseHostBuildArgs = (argv: readonly string[]): {
   readonly outputRoot: string
   readonly skipDesktopLifecycle: boolean
   readonly skipDesktop: boolean
+  readonly incrementalInference: boolean
+  readonly portableOnly: boolean
 } => {
   let skipDesktopLifecycle = false
   let skipDesktop = false
+  let incrementalInference = false
+  let portableOnly = false
   const positional: string[] = []
   for (const arg of argv) {
     if (arg === "--skip-desktop-lifecycle") {
       skipDesktopLifecycle = true
     } else if (arg === "--skip-desktop") {
       skipDesktop = true
+    } else if (arg === "--incremental-inference") {
+      incrementalInference = true
+    } else if (arg === "--portable-only") {
+      portableOnly = true
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown host build flag: ${arg}`)
     } else {
@@ -248,6 +301,8 @@ export const parseHostBuildArgs = (argv: readonly string[]): {
     outputRoot: resolve(positional[2] ?? `release/${hostId}`),
     skipDesktopLifecycle,
     skipDesktop,
+    incrementalInference,
+    portableOnly,
   }
 }
 
@@ -255,12 +310,21 @@ export const buildHostArtifacts = async (
   hostId: HostId,
   catalogRoot: string,
   outputRoot: string,
-  options?: { readonly skipDesktopLifecycle?: boolean; readonly skipDesktop?: boolean },
+  options?: {
+    readonly skipDesktopLifecycle?: boolean
+    readonly skipDesktop?: boolean
+    readonly incrementalInference?: boolean
+    readonly portableOnly?: boolean
+  },
 ): Promise<void> => {
   const host = hostById(hostId)
   // Portable branch: Electron Desktop / NSIS packaging sources were removed. CLI-only only.
   if (!options?.skipDesktop) {
     throw new Error("Desktop packaging was removed on the portable branch. Pass --skip-desktop (CLI-only).")
+  }
+  const portableOnly = options?.portableOnly === true
+  if (portableOnly && !host.id.startsWith("windows-")) {
+    throw new Error("--portable-only is only supported for Windows hosts")
   }
   if (host.id.startsWith("darwin-")) await runAppleBuild(verifyNotaryCredentials)
   const output = resolve(outputRoot)
@@ -285,7 +349,12 @@ export const buildHostArtifacts = async (
   // Track A (Rust inference) and Track B (JS CLI -> ACN -> Desktop + OS packaging) have disjoint inputs
   // and build directories, so overlapping them hides JS/Desktop/notarization behind Cargo compilation.
   const inferenceTrack = (async () => {
-    const inference = await buildInferenceBinary({ host, profile: "release", diagnostics: "all" })
+    const inference = await buildInferenceBinary({
+      host,
+      profile: "release",
+      diagnostics: "all",
+      incremental: options?.incrementalInference === true,
+    })
     await verifyOwnedLoaderPaths({
       host: host.id,
       executable: inference.binary,
@@ -430,10 +499,21 @@ export const buildHostArtifacts = async (
     if (host.id === "windows-arm64-msvc" || host.id === "windows-x64-msvc") {
       await Effect.runPromise(Effect.forEach([cli, acn], file => signWindowsCode(file), { discard: true }).pipe(Effect.provide(BunContext.layer)))
       const cliOnly = await runAppleBuild(stageCliOnlyPayload({ host, cli, service: acn, stage: resolve(output, ".cli-only"), output }))
-      const [cliArtifact, acnArtifact, cliOnlyArtifact] = await Promise.all([
+      const cliOnlyArtifact = await buildCliOnlyArtifact(cliOnly.sources)
+      if (portableOnly) {
+        return {
+          cliArtifact: cliOnlyArtifact,
+          acnArtifact: cliOnlyArtifact,
+          cliOnlyArtifact,
+          ...emptyDesktop,
+          cliNotary: Option.none(),
+          appNotary: Option.none(),
+          cliOnlyNotary: Option.none(),
+        }
+      }
+      const [cliArtifact, acnArtifact] = await Promise.all([
         buildCliArtifact(),
         buildAcnArtifact([{ path: `bin/${ACN_EXECUTABLE_NAME}${host.executableExtension}`, source: acn, mode: 0o755 }]),
-        buildCliOnlyArtifact(cliOnly.sources),
       ])
       return {
         cliArtifact,
@@ -474,7 +554,10 @@ export const buildHostArtifacts = async (
     icnArchivePath,
     icnArtifact,
     cliOnlyArchivePath,
-    { skipDesktopLifecycle: options?.skipDesktopLifecycle },
+    {
+      skipDesktopLifecycle: options?.skipDesktopLifecycle,
+      portableOnly,
+    },
   )
   if (host.id.startsWith("darwin-")) {
     await runAppleBuild(writeAppleReceipt(
@@ -507,6 +590,11 @@ if (import.meta.main) {
     parsed.hostId,
     parsed.catalogRoot,
     parsed.outputRoot,
-    { skipDesktopLifecycle: parsed.skipDesktopLifecycle, skipDesktop: parsed.skipDesktop },
+    {
+      skipDesktopLifecycle: parsed.skipDesktopLifecycle,
+      skipDesktop: parsed.skipDesktop,
+      incrementalInference: parsed.incrementalInference,
+      portableOnly: parsed.portableOnly,
+    },
   )
 }

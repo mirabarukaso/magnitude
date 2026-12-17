@@ -112,7 +112,12 @@ export const quantView = (
     drafterBytes: quant.drafterBytes ?? 0,
     drafterTarget: quant.drafterTarget ?? null,
     fits: fits !== null,
-    measuring: measuring || (fits !== null && fits.residency.performance._tag === "Pending"),
+    // Portable ignores standing Pending performance so Measure completion does not leave Measuring…
+    measuring: measuring || (
+      !PORTABLE_CLI_UI
+      && fits !== null
+      && fits.residency.performance._tag === "Pending"
+    ),
     speed: fits ? speedOf(fits) : null,
     phrase: fits ? phraseOf(fits, memory) : null,
     placement: fits ? tiersOf(fits, memory) : [],
@@ -169,8 +174,9 @@ export const onThisComputer = (model: LocalModel) => {
 export const quantOf = (model: LocalModel, memory: ServingMemory): QuantView => {
   const sizeBytes = localModelSizeBytes(model)
   const customContext = model.contextChoice?._tag === "Fixed" ? model.contextChoice.tokens : null
-  // Portable idle assessment maps to servingState Assessing without measuring; do not show Measuring…
-  // just because a folder was listed. Load still runs on-demand assess_one on the server.
+  // Portable: never treat idle Assessing or standing hardware Pending as row-level Measuring.
+  // Measure is explicit (assessPending); after Assessed, show Load. VRAM/RAM changes rebuild
+  // assessments and return servingState to Assessing → Measure again.
   const assessing = !PORTABLE_CLI_UI && model.servingState._tag === "Assessing"
   return quantView({ key: model.modelId, name: quantNameOf(model), repository: repositoryOf(model), sizeBytes, downloadBytes: sizeBytes, customContext }, assessmentOf(model), memory, assessing)
 }
@@ -313,6 +319,7 @@ export const ownedModel = (
     searchText: `${model.presentation.displayName} ${quant.repository ?? ""} ${quant.name} ${fileNameOf(model) ?? ""}`,
     unsupported: unsupportedOf(assessment),
     assessmentFailure: model.servingState._tag === "Failed" ? (model.servingState.failure.message || "Couldn’t check how this model runs") : null,
+    needsMeasure: PORTABLE_CLI_UI && model.servingState._tag !== "Assessed",
     failure: failureOf(model, commandStatus),
     downloadFailure: model.acquisitionState._tag === "InstallFailed" || model.acquisitionState._tag === "UpdateFailed" ? modelDownloadFailureMessage(model.acquisitionState.failure) : null,
     activeDevices: activeDevicesLabel(model),
