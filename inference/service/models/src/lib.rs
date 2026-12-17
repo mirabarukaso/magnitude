@@ -71,6 +71,7 @@ pub use model_domains::{
 pub use package_service::{
     ServableModelBundleKey, canonical_package_id, servable_model_bundle_key,
     servable_model_bundle_key_for_bundle, serving_configuration_fingerprint,
+    serving_configuration_fingerprint_with_template,
     speculative_servable_model_bundle_key,
 };
 pub use search_shape::{

@@ -11,11 +11,22 @@ const render = (model: string | undefined) => renderToStaticMarkup(
 it("shows the local base URL and a Settings link with the example request collapsed", () => {
   const html = render("qwen3-32b")
   expect(html).toContain(baseUrl)
-  expect(html).toContain("https://docs.magnitude.dev/integrations/other-agents")
+  expect(html).toContain("OpenAI-compatible API")
+  expect(html).toContain("https://docs.magnitude.dev/api/openai")
   expect(html).toContain("network access in")
-  expect(html).toContain("/inference/anthropic")
+  expect(html).toContain("Enable it under Settings → Network")
+  expect(html).not.toContain("/inference/anthropic")
+  expect(html).not.toContain("Copy setup prompt")
   expect(html).toContain('aria-expanded="false"')
   expect(html).not.toContain("chat/completions")
+})
+
+it("mentions Anthropic path only when that API is enabled", () => {
+  const html = renderToStaticMarkup(
+    <OtherApps origin="http://127.0.0.1:10100" model="m" platform="darwin" anthropicApi onOpenSettings={() => {}} />,
+  )
+  expect(html).toContain("/inference/anthropic")
+  expect(html).not.toContain("Enable it under Settings → Network")
 })
 
 it("points to the address and key in Settings once network access is on", () => {

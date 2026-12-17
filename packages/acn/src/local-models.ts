@@ -26,6 +26,9 @@ import {
   type ContextChoice,
   type DrafterChoice,
   type DrafterVerdict,
+  type ChatTemplateChoice,
+  type ProjectorChoice,
+  type ReasoningDefaultChoice,
   type ExploreModelData,
   type LocalModel,
   type LocalModelAcquisitionState,
@@ -65,7 +68,14 @@ import {
   type LocalModelSource,
   type LocalModelSourcesState,
 } from "./local-model-sources"
-import { configuredContextChoice, configuredDrafterChoice, CustomModels } from "./custom-models"
+import {
+  configuredContextChoice,
+  configuredDrafterChoice,
+  configuredChatTemplateChoice,
+  configuredProjectorChoice,
+  configuredReasoningDefault,
+  CustomModels,
+} from "./custom-models"
 import {
   drafterReferenceKey,
   drafterReferenceNaming,
@@ -332,6 +342,13 @@ const sourceUrls = (modelId: ModelId): readonly string[] => {
 }
 
 const fileStem = (path: string) => (path.split(/[\\/]/).at(-1) ?? path).replace(/\.gguf$/i, "")
+const fileBasename = (path: string) => path.split(/[\\/]/).filter((part) => part.length > 0).at(-1) ?? path
+const primaryWeightsFileName = (files: readonly { readonly path: string }[]): Option.Option<string> => {
+  const path = files[0]?.path
+  if (path === undefined) return Option.none()
+  const name = fileBasename(path)
+  return name.length > 0 ? Option.some(name) : Option.none()
+}
 
 const exploreStorageBytes = (entry: ExploreModelSource, drafterWithheld: boolean): number =>
   drafterWithheld ? entry.source.quant.downloadBytes : entry.source.desired.metadata.storageBytes
@@ -367,6 +384,10 @@ export interface LocalModelInputs {
   readonly related: readonly RelatedDownload[]
   readonly drafterChoice: DrafterChoice
   readonly contextChoice?: ContextChoice
+  readonly projectorChoice?: ProjectorChoice
+  readonly chatTemplateChoice?: ChatTemplateChoice
+  readonly reasoningDefault?: ReasoningDefaultChoice
+  readonly thinkingBudgetTokens?: Option.Option<number>
   readonly memoryDomainFold?: MemoryDomainFold
 }
 
@@ -539,6 +560,16 @@ export const projectPresentLocalModel = (inputs: LocalModelInputs): Option.Optio
   const missingProjectorBytes = Option.isNone(entry.source.projector)
     ? Option.flatMap(exploreData, (e) => Option.map(e.projector, (p) => p.sizeBytes))
     : Option.none<number>()
+  const hasProjector = Option.isSome(entry.source.projector)
+    || Option.isSome(Option.flatMap(exploreData, (e) => e.projector))
+  const primaryFileName = Option.orElse(
+    primaryWeightsFileName(entry.source.files),
+    () => {
+      if (Option.isNone(exploreData)) return Option.none()
+      const name = fileBasename(exploreData.value.quant.path)
+      return name.length > 0 ? Option.some(name) : Option.none()
+    },
+  )
   const exploreUrls = Option.match(explore, { onNone: () => [], onSome: (e) => e.source.sourceUrls })
   return Option.some(validateLocalModel({
     modelId: entry.id,
@@ -578,8 +609,22 @@ export const projectPresentLocalModel = (inputs: LocalModelInputs): Option.Optio
     ...(drafterWithheldReason !== undefined ? { drafterWithheldReason } : {}),
     drafterChoice: inputs.drafterChoice,
     contextChoice: inputs.contextChoice ?? { _tag: "Auto" },
+    projectorChoice: inputs.projectorChoice ?? { _tag: "Auto" },
+    chatTemplateChoice: inputs.chatTemplateChoice ?? { _tag: "Model" },
+    reasoningDefault: inputs.reasoningDefault ?? { _tag: "Model" },
+    thinkingBudgetTokens: inputs.thinkingBudgetTokens ?? Option.none(),
     recommendedDrafter: Option.flatMap(entry.source.recommendedDrafter, (candidate) =>
       productDrafterCandidate(candidate, allExplore)),
+    primaryFileName,
+    hasProjector,
+    projectorPath: inputs.projectorChoice?._tag === "Path"
+      ? Option.some(inputs.projectorChoice.path)
+      : inputs.projectorChoice?._tag === "None"
+        ? Option.none()
+        : Option.map(entry.source.projector, (file) => file.path),
+    chatTemplatePath: inputs.chatTemplateChoice?._tag === "Path"
+      ? Option.some(inputs.chatTemplateChoice.path)
+      : Option.none(),
     missingProjectorBytes,
     acquisitionState: acquisitionState.value,
     servingState,
@@ -651,7 +696,18 @@ const projectUninstalledExploreModel = (
     ...(drafterWithheldReason !== undefined ? { drafterWithheldReason } : {}),
     drafterChoice,
     contextChoice,
+    projectorChoice: { _tag: "Auto" },
+    chatTemplateChoice: { _tag: "Model" },
+    reasoningDefault: { _tag: "Model" },
+    thinkingBudgetTokens: Option.none(),
     recommendedDrafter: Option.none(),
+    primaryFileName: (() => {
+      const name = fileBasename(exploreData.quant.path)
+      return name.length > 0 ? Option.some(name) : Option.none()
+    })(),
+    hasProjector: Option.isSome(exploreData.projector),
+    projectorPath: Option.none(),
+    chatTemplatePath: Option.none(),
     missingProjectorBytes: Option.none(),
     acquisitionState,
     servingState,
@@ -763,6 +819,15 @@ export const projectLocalModels = (inputs: LocalModelsInputs): LocalModelsState 
     related: modelDownloadsFor(entry.id, downloads),
     drafterChoice: configuredDrafterChoice(config, entry.id),
     contextChoice: configuredContextChoice(config, entry.id),
+    projectorChoice: configuredProjectorChoice(config, entry.id),
+    chatTemplateChoice: configuredChatTemplateChoice(config, entry.id),
+    ...(() => {
+      const reasoning = configuredReasoningDefault(config, entry.id)
+      return {
+        reasoningDefault: reasoning.reasoning,
+        thinkingBudgetTokens: reasoning.thinkingBudgetTokens,
+      }
+    })(),
     memoryDomainFold,
   })
 

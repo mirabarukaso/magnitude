@@ -20,6 +20,8 @@ export const DirectoryListing = Schema.Struct({
   path: Schema.String,
   parent: optional(Schema.String),
   directories: Schema.Array(DirectoryEntry),
+  /** Non-directory entries in the folder (for portable file pickers). */
+  files: Schema.optionalWith(Schema.Array(DirectoryEntry), { default: () => [] }),
 })
 export type DirectoryListing = typeof DirectoryListing.Type
 
@@ -40,6 +42,7 @@ export const NetworkAccessSettings = Schema.Struct({
   bind: optional(Schema.String),
   requireApiKey: Schema.Boolean,
   remoteApp: Schema.Boolean,
+  anthropicApi: Schema.Boolean,
   apiKey: optional(Schema.String),
   interfaces: Schema.Array(NetworkInterfaceAddress),
   port: Schema.Int,
@@ -67,6 +70,7 @@ export const NetworkAccessChange = Schema.Struct({
   bind: optional(NetworkBind),
   requireApiKey: optional(Schema.Boolean),
   remoteApp: optional(Schema.Boolean),
+  anthropicApi: optional(Schema.Boolean),
 })
 export type NetworkAccessChange = typeof NetworkAccessChange.Type
 

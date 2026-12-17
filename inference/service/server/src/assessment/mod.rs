@@ -251,6 +251,60 @@ impl AssessmentPoolCurrent {
             .collect()
     }
 
+    /// Merge one target into the models domain without wiping other entries (portable assess_one).
+    fn upsert_model(&mut self, source_revision: u64, target: &AssessmentTarget) -> bool {
+        let mut entries = match &self.snapshot.models {
+            ModelAssessmentDomainSnapshot::Available { entries, .. } => entries.clone(),
+            ModelAssessmentDomainSnapshot::Pending { .. } => Vec::new(),
+        };
+        let retained = self.retained_terminal_states();
+        let mut entry = target.entry.clone();
+        if let Some(state) = retained.get(&(target.key.clone(), target.drafter_withheld_reason)) {
+            entry.state = state.clone();
+        } else if matches!(entry.state, ModelAssessmentEntryState::Assessing)
+            && let Some(previous) = assessment_domain_entries(&self.snapshot.models)
+                .iter()
+                .find(|existing| existing.subject == entry.subject)
+                .filter(|existing| {
+                    matches!(existing.state, ModelAssessmentEntryState::Assessed { .. })
+                })
+        {
+            entry.state = previous.state.clone();
+            self.revalidating.insert(entry.subject.clone());
+        }
+        if let Some(index) = entries
+            .iter()
+            .position(|existing| existing.subject == entry.subject)
+        {
+            entries[index] = entry;
+        } else {
+            entries.push(entry);
+        }
+        self.entry_keys
+            .insert(target.entry.subject.clone(), target.key.clone());
+        self.entry_withheld.insert(
+            target.entry.subject.clone(),
+            target.drafter_withheld_reason,
+        );
+        self.entry_context_choices
+            .insert(target.entry.subject.clone(), target.context_choice);
+        if let Some(work) = &target.work {
+            self.works
+                .entry(work.key.clone())
+                .or_insert_with(|| work.clone());
+        }
+        self.retain_referenced_works();
+        let next = ModelAssessmentDomainSnapshot::Available {
+            source_revision,
+            entries,
+        };
+        if self.snapshot.models == next {
+            return false;
+        }
+        self.snapshot.models = next;
+        true
+    }
+
     fn replace_models(&mut self, source_revision: u64, targets: &[AssessmentTarget]) -> bool {
         let retained = self.retained_terminal_states();
         let work_by_entry = targets
@@ -662,20 +716,19 @@ impl ActiveAssessments {
 }
 
 impl ManagedModelAssessments {
-    /// Start the pool in the assessor's environment, adopting each new one `measurement`
-    /// brings, each attempt sharing `host`. Both source slices are `Pending` until their first
-    /// read.
-    pub fn start(
+    /// Build the pool without starting background work. Used when assessment is manual
+    /// (`MAGNITUDE_MANUAL_MODEL_WORK` / portable); call [`Self::ensure_running`] later.
+    pub fn idle(
         assessor: Arc<ModelAssessor>,
         explore: Arc<dyn ExploreCatalog>,
         local: Arc<dyn LocalModels>,
-        measurement: tokio::sync::watch::Receiver<MeasurementStatus>,
+        measurement: &tokio::sync::watch::Receiver<MeasurementStatus>,
         host: HostDevice,
     ) -> Arc<Self> {
         let (changes, _) = tokio::sync::watch::channel(0);
         let environment_id = assessor.environment().id.clone();
         let state = measurement.borrow().state.clone();
-        let service = Arc::new(Self {
+        Arc::new(Self {
             assessor,
             explore,
             local,
@@ -697,11 +750,42 @@ impl ManagedModelAssessments {
             active: Mutex::new(ActiveAssessments::new()),
             owner_task: Mutex::new(None),
             host,
-        });
-        let owner = Arc::clone(&service);
-        let task = magnitude_service_utils::owner::spawn("the assessment pool", async move { owner.run(measurement).await });
-        *service.owner_task.lock().expect("assessment owner lock poisoned") = Some(task);
+        })
+    }
+
+    /// Start the pool in the assessor's environment, adopting each new one `measurement`
+    /// brings, each attempt sharing `host`. Both source slices are `Pending` until their first
+    /// read.
+    pub fn start(
+        assessor: Arc<ModelAssessor>,
+        explore: Arc<dyn ExploreCatalog>,
+        local: Arc<dyn LocalModels>,
+        measurement: tokio::sync::watch::Receiver<MeasurementStatus>,
+        host: HostDevice,
+    ) -> Arc<Self> {
+        let service = Self::idle(assessor, explore, local, &measurement, host);
+        service.ensure_running(measurement);
         service
+    }
+
+    /// Begin the assessment owner loop if it is not already running.
+    pub fn ensure_running(self: &Arc<Self>, measurement: tokio::sync::watch::Receiver<MeasurementStatus>) {
+        let mut owner_task = self.owner_task.lock().expect("assessment owner lock poisoned");
+        if owner_task.is_some() {
+            return;
+        }
+        let owner = Arc::clone(self);
+        *owner_task = Some(magnitude_service_utils::owner::spawn(
+            "the assessment pool",
+            async move { owner.run(measurement).await },
+        ));
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.owner_task
+            .lock()
+            .expect("assessment owner lock poisoned")
+            .is_some()
     }
 
     /// Stop the assessment pool and cancel all in-flight assessment tasks.
@@ -716,6 +800,72 @@ impl ManagedModelAssessments {
         }
         drop(active);
         self.assessor.release_caches();
+    }
+
+    /// Assess a single Ready local model for its current context choice and publish the verdict.
+    /// Does not start the background pool. Skips the drafter-fit wait so portable Load can proceed
+    /// without enrichment.
+    pub async fn assess_one(&self, model_id: &ModelId) -> Result<(), InventoryError> {
+        let local = self.local.list_local().await?;
+        let model = local
+            .models
+            .iter()
+            .chain(local.hidden.iter())
+            .find(|model| model.model_id == *model_id)
+            .ok_or_else(|| InventoryError::NotFound(model_id.to_string()))?;
+        let LocalModelState::Ready { model: ready, .. } = &model.state else {
+            return Ok(());
+        };
+        let subject = ModelAssessmentSubject {
+            model_id: model.model_id.clone(),
+        };
+        let expected_choice = self.assessor.model_context_choice(&model.model_id);
+        {
+            let current = self
+                .current
+                .read()
+                .expect("assessment state lock poisoned");
+            let settled = assessment_domain_entries(&current.snapshot.models)
+                .iter()
+                .any(|entry| {
+                    entry.subject.model_id() == &model.model_id
+                        && matches!(
+                            &entry.state,
+                            ModelAssessmentEntryState::Assessed {
+                                context_choice,
+                                profiles,
+                                ..
+                            } if *context_choice == expected_choice && !profiles.is_empty()
+                        )
+                });
+            if settled {
+                return Ok(());
+            }
+        }
+        let dropped = self
+            .current
+            .read()
+            .expect("assessment state lock poisoned")
+            .dropped_keys();
+        let target = self.target_entry_with(
+            subject,
+            ready.profile.clone(),
+            &dropped,
+            false,
+        );
+        let work = target.work.clone();
+        let assessing = matches!(
+            target.entry.state,
+            ModelAssessmentEntryState::Assessing
+        );
+        self.publish(|current| current.upsert_model(local.revision, &target));
+        if assessing
+            && let Some(work) = work
+            && let Some(outcome) = self.run_attempt(work).await
+        {
+            self.publish_outcome(outcome);
+        }
+        Ok(())
     }
 
     fn publish(&self, mutate: impl FnOnce(&mut AssessmentPoolCurrent) -> bool) -> bool {
@@ -745,6 +895,18 @@ impl ManagedModelAssessments {
         profile: ServingProfile,
         dropped: &std::collections::BTreeMap<ModelAssessmentSubject, AssessmentWorkKey>,
     ) -> AssessmentTarget {
+        self.target_entry_with(subject, profile, dropped, true)
+    }
+
+    /// Build one assessment target. When `wait_for_drafter` is false (portable on-demand load),
+    /// skip the drafter-fit gate so a single model can be assessed without enrichment.
+    fn target_entry_with(
+        &self,
+        subject: ModelAssessmentSubject,
+        profile: ServingProfile,
+        dropped: &std::collections::BTreeMap<ModelAssessmentSubject, AssessmentWorkKey>,
+        wait_for_drafter: bool,
+    ) -> AssessmentTarget {
         let drafter_withheld_reason = self
             .assessor
             .model_drafter_withheld_reason(subject.model_id());
@@ -765,7 +927,7 @@ impl ManagedModelAssessments {
                 context_choice,
             };
         }
-        if self.assessor.awaits_drafter_fit(&subject) {
+        if wait_for_drafter && self.assessor.awaits_drafter_fit(&subject) {
             return AssessmentTarget {
                 key: AssessmentWorkKey(
                     serde_json::to_string(&(
@@ -1177,6 +1339,11 @@ impl ModelAssessments for ManagedModelAssessments {
             .chain(changes),
         )
     }
+
+    fn assess_one(&self, model_id: &ModelId) -> BoxFuture<'_, Result<(), InventoryError>> {
+        let model_id = model_id.clone();
+        Box::pin(async move { ManagedModelAssessments::assess_one(self, &model_id).await })
+    }
 }
 
 fn log_dropped_models(dropped: Vec<(ModelId, DomainModelFailure)>) {
@@ -1238,6 +1405,7 @@ mod tests {
             profile: magnitude_service_contracts::models::ServingProfile {
                 context_length: 8_192,
             },
+            chat_template: Default::default(),
         }
     }
 

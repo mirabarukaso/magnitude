@@ -26,6 +26,9 @@ import {
   DrafterCandidateSchema,
   DrafterChoiceSchema,
   DrafterTargetSchema,
+  ChatTemplateChoiceSchema,
+  ProjectorChoiceSchema,
+  ReasoningDefaultChoiceSchema,
   HuggingFaceRepositoryCheckSchema,
   HuggingFaceRepositoryIdSchema,
   HuggingFaceSearchQuerySchema,
@@ -186,6 +189,7 @@ const optional = <A, I, R>(schema: Schema.Schema<A, I, R>) =>
   Schema.optionalWith(schema, { as: "Option", exact: true })
 
 const NonEmptyString = Schema.String.pipe(Schema.minLength(1))
+const PositiveSafeInteger = Schema.Number.pipe(Schema.int(), Schema.positive(), Schema.lessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 
 /**
  * One page of GGUF repositories on Hugging Face, as it lists them, without reading any file: each is checked on its own
@@ -301,6 +305,34 @@ const SetModelContext = Rpc.make("SetModelContext", {
   error: CustomModelMutationError,
 }).pipe(atMostOnce)
 
+/** Whether a model loads its multimodal projector when one is on disk. */
+const SetModelProjector = Rpc.make("SetModelProjector", {
+  payload: Schema.Struct({ modelId: ModelIdSchema, projector: ProjectorChoiceSchema }),
+  success: Schema.Struct({ projector: ProjectorChoiceSchema }),
+  error: CustomModelMutationError,
+}).pipe(atMostOnce)
+
+/** Whether a model uses its GGUF chat template, disables it, or an explicit local file. */
+const SetModelChatTemplate = Rpc.make("SetModelChatTemplate", {
+  payload: Schema.Struct({ modelId: ModelIdSchema, chatTemplate: ChatTemplateChoiceSchema }),
+  success: Schema.Struct({ chatTemplate: ChatTemplateChoiceSchema }),
+  error: CustomModelMutationError,
+}).pipe(atMostOnce)
+
+/** Per-model default reasoning when chat requests omit reasoning fields. */
+const SetModelReasoningDefault = Rpc.make("SetModelReasoningDefault", {
+  payload: Schema.Struct({
+    modelId: ModelIdSchema,
+    reasoning: ReasoningDefaultChoiceSchema,
+    thinkingBudgetTokens: optional(PositiveSafeInteger),
+  }),
+  success: Schema.Struct({
+    reasoning: ReasoningDefaultChoiceSchema,
+    thinkingBudgetTokens: optional(PositiveSafeInteger),
+  }),
+  error: CustomModelMutationError,
+}).pipe(atMostOnce)
+
 const HideModel = Rpc.make("HideModel", {
   payload: Schema.Struct({ modelId: ModelIdSchema }),
   success: Schema.Struct({}),
@@ -363,6 +395,9 @@ export const Models = {
   addHuggingFaceModel: AddHuggingFaceModel,
   setModelDrafter: SetModelDrafter,
   setModelContext: SetModelContext,
+  setModelProjector: SetModelProjector,
+  setModelChatTemplate: SetModelChatTemplate,
+  setModelReasoningDefault: SetModelReasoningDefault,
   hideModel: HideModel,
   unhideModel: UnhideModel,
   addModelFolder: AddModelFolder,

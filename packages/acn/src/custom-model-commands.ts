@@ -75,6 +75,12 @@ import {
   withContextChoice,
   withDrafterChoice,
   withLocationEnabled,
+  withChatTemplateChoice,
+  withProjectorChoice,
+  withReasoningDefault,
+  type ChatTemplateChoice,
+  type ProjectorChoice,
+  type ReasoningDefaultChoice,
 } from "./custom-models"
 import { CustomModelReconciler } from "./custom-model-reconciler"
 import {
@@ -97,7 +103,14 @@ import { LocalModels, projectAssessment, projectFitResidency } from "./local-mod
 import { ModelLocations } from "./model-locations"
 import { drafterInput, parseModelReference, repositoryDisplayName } from "./model-references"
 import { HuggingFaceAccount } from "./hugging-face-account"
+import { isPortableRuntime } from "./portable"
 import { productUnsupportedReasons } from "./unsupported-reasons"
+
+const portableHubUnavailable = () => new ModelSourceUnavailable({
+  reason: "Unavailable",
+  message: "Hugging Face Hub is removed in portable Magnitude. Use a local model directory.",
+  retryable: false,
+})
 
 /** A drafter choice and whether choosing it started a drafter-only download. */
 export interface ChosenDrafter {
@@ -155,6 +168,22 @@ export interface CustomModelCommandsApi {
     modelId: ModelId,
     context: ContextChoice,
   ) => Effect.Effect<{ readonly context: ContextChoice }, CustomModelMutationError>
+  readonly setModelProjector: (
+    modelId: ModelId,
+    projector: ProjectorChoice,
+  ) => Effect.Effect<{ readonly projector: ProjectorChoice }, CustomModelMutationError>
+  readonly setModelChatTemplate: (
+    modelId: ModelId,
+    chatTemplate: ChatTemplateChoice,
+  ) => Effect.Effect<{ readonly chatTemplate: ChatTemplateChoice }, CustomModelMutationError>
+  readonly setModelReasoningDefault: (
+    modelId: ModelId,
+    reasoning: ReasoningDefaultChoice,
+    thinkingBudgetTokens: Option.Option<number>,
+  ) => Effect.Effect<{
+    readonly reasoning: ReasoningDefaultChoice
+    readonly thinkingBudgetTokens: Option.Option<number>
+  }, CustomModelMutationError>
   readonly hide: (modelId: ModelId) => Effect.Effect<void, LocalModelMutationFailed>
   readonly unhide: (modelId: ModelId) => Effect.Effect<void, LocalModelMutationFailed>
   readonly addFolder: (path: string) => Effect.Effect<void, ModelLocationError>
@@ -706,7 +735,7 @@ export const makeCustomModelCommandsLive = (
   })
 
   const startDrafterOnly = (modelId: ModelId, chosen: DrafterCandidate) =>
-    chosen.onThisComputer || chosen.reference._tag === "Embedded"
+    chosen.onThisComputer || chosen.reference._tag === "Embedded" || isPortableRuntime(process.env)
       ? Effect.succeed(false)
       : downloads.start(modelId, Option.some("Drafter")).pipe(Effect.map(Option.isSome))
 
@@ -849,7 +878,9 @@ export const makeCustomModelCommandsLive = (
   })
 
   const commands = CustomModelCommands.of({
-    searchHuggingFace: ({ query, limit, cursor }) => icn.search({
+    searchHuggingFace: ({ query, limit, cursor }) => isPortableRuntime(process.env)
+      ? Effect.fail(portableHubUnavailable())
+      : icn.search({
       query,
       limit: Option.getOrElse(limit, () => 20),
       cursor,
@@ -890,7 +921,9 @@ export const makeCustomModelCommandsLive = (
       })),
     ),
 
-    checkHuggingFace: ({ repository, commit, architecture, restricted }) => icn.check({ repository, commit, architecture, restricted }).pipe(
+    checkHuggingFace: ({ repository, commit, architecture, restricted }) => isPortableRuntime(process.env)
+      ? Effect.fail(portableHubUnavailable())
+      : icn.check({ repository, commit, architecture, restricted }).pipe(
       Effect.catchAll(candidateFailed(repository)),
       Effect.zip(assessmentsSnapshot),
       Effect.flatMap(([check, snapshot]) => check._tag === "NotAModel"
@@ -936,6 +969,9 @@ export const makeCustomModelCommandsLive = (
     listContextRungs,
 
     addHuggingFaceModel: ({ repository, revision, version, drafter, context = Option.none(), force }) => Effect.gen(function* () {
+      if (isPortableRuntime(process.env)) {
+        return yield* portableHubUnavailable()
+      }
       const reference = Option.match(version, { onNone: () => repository, onSome: (quant) => `${repository}:${quant}` })
       const native = yield* icn.inspect({ _tag: "HuggingFace", repository, revision: Option.getOrElse(revision, () => "main") })
         .pipe(Effect.catchAll(candidateFailed(reference)))
@@ -1044,8 +1080,13 @@ export const makeCustomModelCommandsLive = (
       if (Option.isNone(row)) return yield* notFound(requested)
       const modelId = row.value.modelId
       if (context._tag === "Fixed") {
-        const { matched } = yield* resolveContextRung({ _tag: "Model", modelId }, context.tokens)
-        if (!matched.fits) {
+        const portable = isPortableRuntime(process.env)
+        const { matched } = yield* resolveContextRung(
+          { _tag: "Model", modelId },
+          context.tokens,
+          { allowUnfit: portable },
+        )
+        if (!matched.fits && !portable) {
           return yield* new LocalModelMutationFailed({
             code: "context_does_not_fit",
             message: "That context size needs more memory than this computer can provide.",
@@ -1057,6 +1098,36 @@ export const makeCustomModelCommandsLive = (
         withContextChoice(config, modelId, context)] as const))
       yield* settle
       return { context }
+    }).pipe(Effect.catchAll(toMutation)),
+
+    setModelProjector: (requested, projector) => Effect.gen(function* () {
+      const row = yield* rowFor(requested)
+      if (Option.isNone(row)) return yield* notFound(requested)
+      const modelId = row.value.modelId
+      yield* customModels.modify((config) => Effect.succeed([undefined,
+        withProjectorChoice(config, modelId, projector)] as const))
+      yield* settle
+      return { projector }
+    }).pipe(Effect.catchAll(toMutation)),
+
+    setModelChatTemplate: (requested, chatTemplate) => Effect.gen(function* () {
+      const row = yield* rowFor(requested)
+      if (Option.isNone(row)) return yield* notFound(requested)
+      const modelId = row.value.modelId
+      yield* customModels.modify((config) => Effect.succeed([undefined,
+        withChatTemplateChoice(config, modelId, chatTemplate)] as const))
+      yield* settle
+      return { chatTemplate }
+    }).pipe(Effect.catchAll(toMutation)),
+
+    setModelReasoningDefault: (requested, reasoning, thinkingBudgetTokens) => Effect.gen(function* () {
+      const row = yield* rowFor(requested)
+      if (Option.isNone(row)) return yield* notFound(requested)
+      const modelId = row.value.modelId
+      yield* customModels.modify((config) => Effect.succeed([undefined,
+        withReasoningDefault(config, modelId, { reasoning, thinkingBudgetTokens })] as const))
+      yield* settle
+      return { reasoning, thinkingBudgetTokens }
     }).pipe(Effect.catchAll(toMutation)),
 
     hide: (requested) => Effect.gen(function* () {
@@ -1130,6 +1201,9 @@ export const makeCustomModelCommandsLive = (
       // Uninstalled Explore model: validate optional context override or refuse if Auto DoesNotFit,
       // then atomically persist added + context choice & start unified download.
       if (!added && Option.isSome(row) && Option.isNone(row.value.origin) && exploreEntry !== undefined) {
+        if (isPortableRuntime(process.env)) {
+          return yield* portableHubUnavailable()
+        }
         const requestedContext = Option.getOrElse(context, (): ContextChoice => ({ _tag: "Auto" }))
         if (requestedContext._tag === "Fixed") {
           const { rungsResponse, matched } = yield* resolveContextRung({ _tag: "Model", modelId }, requestedContext.tokens)
@@ -1220,6 +1294,8 @@ export const makeCustomModelCommandsLive = (
           : current
       }
       if (!drafterUpdate && !drafterMissing) return current
+      // Portable never downloads drafters from the hub; only local / already-on-disk choices apply.
+      if (isPortableRuntime(process.env)) return current
       const started = Option.isSome(yield* downloads.start(modelId, Option.some("Drafter")))
       return started ? { outcome: drafterUpdate ? "Updating" as const : "DownloadingDrafter" as const } : current
     }).pipe(Effect.mapError((cause) =>

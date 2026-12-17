@@ -12,6 +12,8 @@ export interface NetworkAccess {
   readonly apiKey: Option.Option<string>
   readonly requireApiKey: boolean
   readonly remoteApp: boolean
+  /** Serve Anthropic-compatible `/inference/anthropic` (and Claude Code proxy). Default false. */
+  readonly anthropicApi: boolean
   readonly allowedHosts: ReadonlyArray<string>
   readonly warning: Option.Option<string>
 }
@@ -22,13 +24,17 @@ export const LOOPBACK_ONLY: NetworkAccess = {
   apiKey: Option.none(),
   requireApiKey: true,
   remoteApp: false,
+  anthropicApi: false,
   allowedHosts: [],
   warning: Option.none(),
 }
 
 /** Turns the saved `network` object into what the service binds and enforces. Disabled means loopback only. */
 export const resolveNetworkAccess = (config: Option.Option<NetworkAccessConfig>): NetworkAccess => {
-  if (Option.isNone(config) || !config.value.enabled) return LOOPBACK_ONLY
+  const anthropicApi = Option.isSome(config) && config.value.anthropicApi === true
+  if (Option.isNone(config) || !config.value.enabled) {
+    return anthropicApi ? { ...LOOPBACK_ONLY, anthropicApi: true } : LOOPBACK_ONLY
+  }
   const value = config.value
   const bind = value.bind?.trim()
   const bindIsAddress = bind !== undefined && isIP(bind) !== 0
@@ -38,6 +44,7 @@ export const resolveNetworkAccess = (config: Option.Option<NetworkAccessConfig>)
     apiKey: Option.fromNullable(value.apiKey),
     requireApiKey: value.requireApiKey,
     remoteApp: value.remoteApp === true,
+    anthropicApi,
     allowedHosts: value.allowedHosts,
     warning: bind !== undefined && !bindIsAddress
       ? Option.some(`Ignoring network.bind "${bind}": it must be an IP address. Listening on all interfaces.`)

@@ -1,14 +1,9 @@
 import { acnExecutableRelativePath } from "../../src/macos-app"
 import { buildMacApp } from "../apple/build-app"
-import { buildDesktopApplication, DesktopBuildFailed } from "./desktop"
 import { stageCliOnlyPayload } from "./cli-only"
-import { buildLinuxDesktopInstaller } from "./desktop-linux"
-import { linuxPackageFormats } from "../../src/linux-package"
-import { buildWindowsDesktopInstaller } from "./desktop-windows"
 import { verifyWindowsPeBinary } from "./windows-pe"
 import { signWindowsCode, windowsSigning } from "./windows-signing"
 import { BunContext } from "@effect/platform-bun"
-import { buildDesktopDmg, validateDesktopDistribution } from "../apple/desktop"
 import { appleSigning, signAppleCode, appleCommand, verifyNotaryCredentials } from "../apple/signing"
 import { runAppleBuild } from "../apple/compile-bun"
 import { notarizeAppleUnit, regularAppleFiles, writeAppleReceipt } from "../apple/distribution"
@@ -31,8 +26,6 @@ import {
 } from "../../src/contracts"
 import {
   acnArchive,
-  desktopInstaller,
-  desktopUpdateArchive,
   cliArchive,
   cliOnlyArchive,
   cliOnlyPayloadPaths,
@@ -43,7 +36,6 @@ import {
   type ReleaseHost,
 } from "../../src/targets"
 import { buildAcnBinary } from "./acn"
-import { desktopBuildEnvironment } from "./desktop-distribution"
 import { buildCliBinary } from "./cli"
 import {
   buildArchive,
@@ -55,7 +47,6 @@ import {
 import { buildInferenceBinary, type InferenceBuild } from "../../../../inference/scripts/compile"
 import { smokeInstallation } from "../../../../inference/scripts/smoke"
 import { ACN_COORDINATION_REVISION } from "@magnitudedev/version"
-import { MAGNITUDE_RPC_VERSION } from "@magnitudedev/acn-protocol"
 import { appleRequirement } from "../../src/trust"
 import { ACN_EXECUTABLE_NAME } from "../../src/executables"
 import {
@@ -189,12 +180,7 @@ export const smokeHostArchives = async (
       })}\n`)
       await smokeInstallation(declaration)
       if (host.id.startsWith("darwin-")) {
-        await runAppleBuild(validateDesktopDistribution({
-          image: resolve(dirname(acnArchivePath), desktopInstaller(Schema.decodeUnknownSync(Schema.Literal("darwin-arm64", "darwin-x64"))(host.id))),
-          updateArchive: resolve(dirname(acnArchivePath), desktopUpdateArchive(Schema.decodeUnknownSync(Schema.Literal("darwin-arm64", "darwin-x64"))(host.id))),
-          version, revision: ACN_COORDINATION_REVISION, rpcVersion: MAGNITUDE_RPC_VERSION, inferenceInstallation: declaration,
-          skipLifecycle: options?.skipDesktopLifecycle,
-        }))
+        // Portable branch: no Electron Desktop DMG; verify CLI + service app + cli-only signatures only.
         await run([resolve(cliRoot, "bin/magnitude-cli"), "native-runtime-check"])
         const app = resolve(acnRoot, "Magnitude.app")
         const signing = await runAppleBuild(appleSigning)
@@ -239,12 +225,16 @@ export const parseHostBuildArgs = (argv: readonly string[]): {
   readonly catalogRoot: string
   readonly outputRoot: string
   readonly skipDesktopLifecycle: boolean
+  readonly skipDesktop: boolean
 } => {
   let skipDesktopLifecycle = false
+  let skipDesktop = false
   const positional: string[] = []
   for (const arg of argv) {
     if (arg === "--skip-desktop-lifecycle") {
       skipDesktopLifecycle = true
+    } else if (arg === "--skip-desktop") {
+      skipDesktop = true
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown host build flag: ${arg}`)
     } else {
@@ -257,6 +247,7 @@ export const parseHostBuildArgs = (argv: readonly string[]): {
     catalogRoot: resolve(positional[1] ?? "inference/target/catalog-inputs"),
     outputRoot: resolve(positional[2] ?? `release/${hostId}`),
     skipDesktopLifecycle,
+    skipDesktop,
   }
 }
 
@@ -264,11 +255,13 @@ export const buildHostArtifacts = async (
   hostId: HostId,
   catalogRoot: string,
   outputRoot: string,
-  options?: { readonly skipDesktopLifecycle?: boolean },
+  options?: { readonly skipDesktopLifecycle?: boolean; readonly skipDesktop?: boolean },
 ): Promise<void> => {
   const host = hostById(hostId)
-  // Resolved before compiling so a missing or malformed publisher identity fails immediately.
-  const desktopEnvironment = await Effect.runPromise(desktopBuildEnvironment(host.id))
+  // Portable branch: Electron Desktop / NSIS packaging sources were removed. CLI-only only.
+  if (!options?.skipDesktop) {
+    throw new Error("Desktop packaging was removed on the portable branch. Pass --skip-desktop (CLI-only).")
+  }
   if (host.id.startsWith("darwin-")) await runAppleBuild(verifyNotaryCredentials)
   const output = resolve(outputRoot)
   await rm(output, { recursive: true, force: true })
@@ -325,7 +318,6 @@ export const buildHostArtifacts = async (
   const platformTrack = (async () => {
     const cli = await buildCliBinary(host.bunTarget)
     const acn = await buildAcnBinary(host.bunTarget)
-    await run(["bun", "run", "build"], { cwd: resolve(PROJECT_ROOT, "desktop"), env: desktopEnvironment })
     await verifyAppleDeploymentTarget(host.id, [cli, acn])
     if (host.id.startsWith("darwin-")) {
       for (const kind of ["cli", "acn"]) {
@@ -373,12 +365,13 @@ export const buildHostArtifacts = async (
       },
       sources,
     )
+    const emptyDesktop = {
+      desktopArtifacts: [] as readonly ReleaseArtifact[],
+      desktopNotary: Option.none(),
+    }
 
     if (host.id.startsWith("darwin-")) {
-      const darwinHost = Schema.decodeUnknownSync(Schema.Literal("darwin-arm64", "darwin-x64"))(host.id)
-      const arch = darwinHost === "darwin-arm64" ? "arm64" : "x64"
-      // Run all 4 Apple packaging + notarization tracks concurrently (local codesign calls are serialized via withCodesignLock).
-      const [cliResult, appResult, desktopResult, cliOnlyResult] = await Promise.all([
+      const [cliResult, appResult, cliOnlyResult] = await Promise.all([
         (async () => {
           const notarization = await runAppleBuild(notarizeAppleUnit("cli", output, [cli, resolve(PROJECT_ROOT, "bin/apple-inputs/cli")]))
           const artifact = await buildCliArtifact()
@@ -397,14 +390,6 @@ export const buildHostArtifacts = async (
           return { artifact, notarization }
         })(),
         (async () => {
-          const packages = await runAppleBuild(buildDesktopApplication({
-            service: acn, cli, outputDirectory: resolve(output, ".desktop-build"),
-            version, revision: ACN_COORDINATION_REVISION, target: { platform: "darwin", arch },
-          }))
-          if (packages.length !== 1) throw new Error("Desktop packaging did not produce exactly one host application")
-          return runAppleBuild(buildDesktopDmg({ app: resolve(packages[0]!, "Magnitude.app"), output, host: darwinHost }))
-        })(),
-        (async () => {
           const cliOnly = await runAppleBuild(stageCliOnlyPayload({ host, cli, service: acn, stage: resolve(output, ".cli-only"), output }))
           await verifyAppleDeploymentTarget(host.id, cliOnly.sources.filter((source) => source.mode === 0o755).map((source) => source.source))
           const artifact = await buildCliOnlyArtifact(cliOnly.sources)
@@ -415,32 +400,15 @@ export const buildHostArtifacts = async (
         cliArtifact: cliResult.artifact,
         acnArtifact: appResult.artifact,
         cliOnlyArtifact: cliOnlyResult.artifact,
-        desktopArtifacts: [desktopResult.artifact, desktopResult.updateArtifact] as readonly ReleaseArtifact[],
+        ...emptyDesktop,
         cliNotary: cliResult.notarization,
         appNotary: appResult.notarization,
-        desktopNotary: desktopResult.notarization,
         cliOnlyNotary: cliOnlyResult.notarization,
       }
     }
 
     if (host.id.startsWith("linux-")) {
-      const arch = host.id === "linux-arm64-gnu" ? "arm64" : "x64"
-      const [desktopArtifacts, cliArtifact, acnArtifact, cliOnlyArtifact] = await Promise.all([
-        Effect.runPromise(Effect.gen(function* () {
-          const applications = yield* buildDesktopApplication({
-            service: acn, cli, outputDirectory: resolve(output, ".desktop-build"),
-            version, revision: ACN_COORDINATION_REVISION, target: { platform: "linux", arch },
-          })
-          if (applications.length !== 1) return yield* new DesktopBuildFailed({ message: "Desktop packaging did not produce exactly one Linux application" })
-          const installers = yield* Effect.forEach(
-            linuxPackageFormats(arch),
-            (format) => buildLinuxDesktopInstaller({
-              app: applications[0]!, output, arch, format, version, revision: ACN_COORDINATION_REVISION,
-            }),
-            { concurrency: "unbounded" },
-          )
-          return installers.map((installer) => installer.artifact)
-        }).pipe(Effect.provide(BunContext.layer))),
+      const [cliArtifact, acnArtifact, cliOnlyArtifact] = await Promise.all([
         buildCliArtifact(),
         buildAcnArtifact([{ path: `bin/${ACN_EXECUTABLE_NAME}${host.executableExtension}`, source: acn, mode: 0o755 }]),
         (async () => {
@@ -452,33 +420,15 @@ export const buildHostArtifacts = async (
         cliArtifact,
         acnArtifact,
         cliOnlyArtifact,
-        desktopArtifacts,
+        ...emptyDesktop,
         cliNotary: Option.none(),
         appNotary: Option.none(),
-        desktopNotary: Option.none(),
         cliOnlyNotary: Option.none(),
       }
     }
 
     if (host.id === "windows-arm64-msvc" || host.id === "windows-x64-msvc") {
-      const windowsHost = host.id
-      const arch = windowsHost === "windows-arm64-msvc" ? "arm64" : "x64"
-      // NVIDIA's NVRTC and Microsoft's CRT are redistributed unmodified.
       await Effect.runPromise(Effect.forEach([cli, acn], file => signWindowsCode(file), { discard: true }).pipe(Effect.provide(BunContext.layer)))
-      const guard = resolve(output, ".desktop-build", "MagnitudeInstallGuard.dll")
-      await run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-        resolve(PROJECT_ROOT, "packages/release/scripts/build/windows-installer.ps1"), "-Output", guard])
-      const installer = await Effect.runPromise(Effect.gen(function* () {
-        const applications = yield* buildDesktopApplication({
-          service: acn, cli, outputDirectory: resolve(output, ".desktop-build", "application"),
-          version, revision: ACN_COORDINATION_REVISION, target: { platform: "win32", arch },
-        })
-        if (applications.length !== 1) return yield* new DesktopBuildFailed({ message: "Desktop packaging did not produce exactly one Windows application" })
-        return yield* buildWindowsDesktopInstaller({
-          app: applications[0]!, guard, makensis: "makensis.exe", version,
-          revision: ACN_COORDINATION_REVISION, output, host: windowsHost,
-        })
-      }).pipe(Effect.provide(BunContext.layer)))
       const cliOnly = await runAppleBuild(stageCliOnlyPayload({ host, cli, service: acn, stage: resolve(output, ".cli-only"), output }))
       const [cliArtifact, acnArtifact, cliOnlyArtifact] = await Promise.all([
         buildCliArtifact(),
@@ -489,10 +439,9 @@ export const buildHostArtifacts = async (
         cliArtifact,
         acnArtifact,
         cliOnlyArtifact,
-        desktopArtifacts: [installer.artifact] as readonly ReleaseArtifact[],
+        ...emptyDesktop,
         cliNotary: Option.none(),
         appNotary: Option.none(),
-        desktopNotary: Option.none(),
         cliOnlyNotary: Option.none(),
       }
     }
@@ -558,6 +507,6 @@ if (import.meta.main) {
     parsed.hostId,
     parsed.catalogRoot,
     parsed.outputRoot,
-    { skipDesktopLifecycle: parsed.skipDesktopLifecycle },
+    { skipDesktopLifecycle: parsed.skipDesktopLifecycle, skipDesktop: parsed.skipDesktop },
   )
 }

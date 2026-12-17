@@ -30,9 +30,18 @@ import { ProcessGroupControllerLive } from "@magnitudedev/utils/process-groups/n
 
 export class HeadlessApplicationFailed extends Schema.TaggedError<HeadlessApplicationFailed>()("HeadlessApplicationFailed", { message: Schema.String }) {}
 
-const windowsUncontainedServe = "On Windows, start `magnitude serve` with the Magnitude command, "
-  + "%LOCALAPPDATA%\\Programs\\Magnitude CLI\\magnitude.exe, which contains the server's processes, "
-  + "not a magnitude.exe inside the app's resources or a CLI-only version folder. Scheduled tasks and service wrappers such as NSSM must start that command too."
+const windowsUncontainedServe = (environment: Readonly<Record<string, string | undefined>>) => {
+  const home = environment.MAGNITUDE_HOME?.trim()
+  if (home || environment.MAGNITUDE_PORTABLE === "1" || environment.MAGNITUDE_PORTABLE === "true") {
+    const root = home || "<MAGNITUDE_HOME>"
+    return "On Windows portable installs, start `serve` with magnitude-launcher.exe under "
+      + `${root}\\cli\\<version>\\ (run-portable.cmd does this), which contains the server's processes. `
+      + "Do not run magnitude.exe from the version folder directly."
+  }
+  return "On Windows, start `magnitude serve` with the Magnitude command, "
+    + "%LOCALAPPDATA%\\Programs\\Magnitude CLI\\magnitude.exe, which contains the server's processes, "
+    + "not a magnitude.exe inside the app's resources or a CLI-only version folder. Scheduled tasks and service wrappers such as NSSM must start that command too."
+}
 
 /**
  * In a Docker installation the image is the installation and the container's lifecycle is the
@@ -80,7 +89,8 @@ export const runHeadlessApplication = (options: {
   const native = yield* NativeHost
   const addon = applicationNativeHostPath(options.runtime, process.platform, process.arch)
   // Only the Magnitude command launcher contains a Windows server's process tree.
-  if (process.platform === "win32") yield* native.guardParent(0).pipe(Effect.mapError(() => new HeadlessApplicationFailed({ message: windowsUncontainedServe })))
+  if (process.platform === "win32") yield* native.guardParent(0).pipe(Effect.mapError(() =>
+    new HeadlessApplicationFailed({ message: windowsUncontainedServe(options.environment) })))
   const serviceStarted = yield* native.isServiceSession.pipe(Effect.mapError(error => new HeadlessApplicationFailed({ message: error.message })))
   const owner = yield* acquireApplicationOwner(options.stateDirectory, { _tag: "Headless" })
   if (owner._tag !== "Owner") return yield* new HeadlessApplicationFailed({ message: "Magnitude is already running." })

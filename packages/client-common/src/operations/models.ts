@@ -240,6 +240,33 @@ const SetModelContext = mutation(
   }
 );
 
+const SetModelProjector = mutation(
+  Rpcs.setModelProjector,
+  (client) => client.models.setModelProjector,
+  {
+    scope: ({ modelId }) => Mutation.MutationScope(`local-model:${modelId}`),
+    synchronize: () => synchronizeCatalog,
+  }
+);
+
+const SetModelChatTemplate = mutation(
+  Rpcs.setModelChatTemplate,
+  (client) => client.models.setModelChatTemplate,
+  {
+    scope: ({ modelId }) => Mutation.MutationScope(`local-model:${modelId}`),
+    synchronize: () => synchronizeCatalog,
+  }
+);
+
+const SetModelReasoningDefault = mutation(
+  Rpcs.setModelReasoningDefault,
+  (client) => client.models.setModelReasoningDefault,
+  {
+    scope: ({ modelId }) => Mutation.MutationScope(`local-model:${modelId}`),
+    synchronize: () => synchronizeCatalog,
+  }
+);
+
 const HideModel = mutation(
   Rpcs.hideModel,
   (client) => client.models.hideModel,
@@ -312,6 +339,9 @@ export const Models = Group.make({
   AddHuggingFaceModel,
   SetModelDrafter,
   SetModelContext,
+  SetModelProjector,
+  SetModelChatTemplate,
+  SetModelReasoningDefault,
   HideModel,
   UnhideModel,
   AddModelFolder,

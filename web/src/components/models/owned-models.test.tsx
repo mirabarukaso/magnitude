@@ -132,7 +132,8 @@ describe("the user's models", () => {
       action={view => modelRowAction(view, pending, noopActions)}
       onExploreQuants={() => {}} onRemove={() => {}} onDrafter={() => {}}
     />)
-    expect(rowHtml).not.toContain(">Load<")
+    // Pending Fits performance still shows Measuring; portable keeps Load (assess on click).
+    expect(rowHtml).toContain(">Load<")
     expect(rowHtml.match(/Measuring…/g)).toHaveLength(1)
   })
 
@@ -242,7 +243,14 @@ describe("the user's models", () => {
       drafterWithheld: false,
       drafterChoice: { _tag: "Auto" },
       contextChoice: { _tag: "Auto" },
+      projectorChoice: { _tag: "Auto" },
+      projectorPath: Option.none(),
+      chatTemplateChoice: { _tag: "Model" },
+      reasoningDefault: { _tag: "Model" },
+      thinkingBudgetTokens: Option.none(),
       recommendedDrafter: Option.none(),
+      primaryFileName: Option.none(),
+      hasProjector: false,
       missingProjectorBytes: Option.none(),
       acquisitionState: baseModel.acquisitionState as never,
       servingState: {
@@ -296,7 +304,14 @@ describe("the user's models", () => {
       drafterWithheld: false,
       drafterChoice: { _tag: "Auto" },
       contextChoice: { _tag: "Auto" },
+      projectorChoice: { _tag: "Auto" },
+      projectorPath: Option.none(),
+      chatTemplateChoice: { _tag: "Model" },
+      reasoningDefault: { _tag: "Model" },
+      thinkingBudgetTokens: Option.none(),
       recommendedDrafter: Option.none(),
+      primaryFileName: Option.none(),
+      hasProjector: false,
       missingProjectorBytes: Option.none(),
       acquisitionState: {
         _tag: "Unavailable",

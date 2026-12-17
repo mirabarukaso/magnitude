@@ -103,6 +103,7 @@ pub struct StoreRuntime {
     measurement_shutdown_tx: Arc<watch::Sender<bool>>,
     measurement_owner: Mutex<Option<Owner>>,
     resume_task: std::sync::Mutex<Option<Owner>>,
+    deferred_model_work: std::sync::Mutex<Option<Owner>>,
 }
 
 /// Validated store and assessment structure built BEFORE shutting down the active
@@ -293,23 +294,67 @@ impl PreparedStructure {
             model_services.local.clone(),
             host.clone(),
         );
-        candidates.start_enrichment(model_variants.clone());
+        let manual = crate::portable::manual_model_work();
+        if !manual {
+            candidates.start_enrichment(model_variants.clone());
+        }
         instances.attach_auto_drafter_settler(candidates.clone());
         model_downloads.set_model_acquisition(candidates.clone());
-        let resume_task = magnitude_service_utils::owner::spawn("the requested downloads' resumption", {
-            let downloads = model_downloads.clone();
-            async move { downloads.resume_requested_downloads().await }
-        });
-        let assessments = ManagedModelAssessments::start(
-            assessor,
-            model_services.explore.clone(),
-            model_services.local.clone(),
-            measurement.clone(),
-            host,
-        );
+        let resume_task = if manual {
+            None
+        } else {
+            Some(magnitude_service_utils::owner::spawn(
+                "the requested downloads' resumption",
+                {
+                    let downloads = model_downloads.clone();
+                    async move { downloads.resume_requested_downloads().await }
+                },
+            ))
+        };
+        let assessments = if manual {
+            ManagedModelAssessments::idle(
+                assessor,
+                model_services.explore.clone(),
+                model_services.local.clone(),
+                &measurement,
+                host,
+            )
+        } else {
+            ManagedModelAssessments::start(
+                assessor,
+                model_services.explore.clone(),
+                model_services.local.clone(),
+                measurement.clone(),
+                host,
+            )
+        };
         if config.bounds == LoadBounds::default() {
             instances.attach_assessments(assessments.clone());
         }
+        let deferred_model_work = if manual {
+            let assessments = assessments.clone();
+            let candidates = candidates.clone();
+            let model_variants = model_variants.clone();
+            let measurement = measurement.clone();
+            Some(magnitude_service_utils::owner::spawn(
+                "portable deferred model work",
+                async move {
+                    loop {
+                        if crate::portable::run_model_work_requested() {
+                            tracing::info!(
+                                "portable: starting model assessment and enrichment after run-model-work flag"
+                            );
+                            assessments.ensure_running(measurement);
+                            candidates.start_enrichment(model_variants);
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                },
+            ))
+        } else {
+            None
+        };
         let hugging_face = Arc::new(HuggingFaceDiscovery::new(
             inventory.clone(),
             architectures,
@@ -347,7 +392,8 @@ impl PreparedStructure {
             serving,
             measurement_shutdown_tx,
             measurement_owner: Mutex::new(Some(measurement_owner)),
-            resume_task: std::sync::Mutex::new(Some(resume_task)),
+            resume_task: std::sync::Mutex::new(resume_task),
+            deferred_model_work: std::sync::Mutex::new(deferred_model_work),
         })
     }
 }
@@ -470,6 +516,15 @@ impl StoreRuntime {
             .expect("resume task lock poisoned")
             .take();
         if let Some(task) = resume_task {
+            task.abort();
+            task.ended().await;
+        }
+        let deferred = self
+            .deferred_model_work
+            .lock()
+            .expect("deferred model work lock poisoned")
+            .take();
+        if let Some(task) = deferred {
             task.abort();
             task.ended().await;
         }
@@ -1640,6 +1695,15 @@ impl ModelAssessments for SwappableRuntime {
             |rt| rt.assessments.watch(),
             |revision| ModelAssessmentsInvalidation { revision },
         )
+    }
+
+    fn assess_one(
+        &self,
+        model_id: &ModelId,
+    ) -> BoxFuture<'_, Result<(), InventoryError>> {
+        let active = self.active();
+        let model_id = model_id.clone();
+        Box::pin(async move { active.assessments.assess_one(&model_id).await })
     }
 }
 

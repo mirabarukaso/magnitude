@@ -17,10 +17,25 @@ export interface DiscoveryEnvironment {
   readonly home: string
 }
 
+const portableHome = (): string => {
+  const home = process.env.MAGNITUDE_HOME?.trim()
+  return home && home.length > 0 ? home : homedir()
+}
+
+/** When set, Magnitude does not scan HF / LM Studio / llama.cpp / Ollama outside its own store. */
+export const externalModelDiscoveryDisabled = (environment: DiscoveryEnvironment): boolean => {
+  const { env } = environment
+  return env.MAGNITUDE_DISABLE_EXTERNAL_MODEL_DISCOVERY === "1"
+    || env.MAGNITUDE_DISABLE_EXTERNAL_MODEL_DISCOVERY === "true"
+    || env.MAGNITUDE_PORTABLE === "1"
+    || env.MAGNITUDE_PORTABLE === "true"
+    || (env.MAGNITUDE_HOME?.trim().length ?? 0) > 0
+}
+
 export const hostDiscoveryEnvironment = (): DiscoveryEnvironment => ({
   platform: process.platform,
   env: process.env,
-  home: homedir(),
+  home: portableHome(),
 })
 
 type Candidates = readonly [string, ...string[]]
@@ -145,12 +160,15 @@ export const ollamaCandidates = (environment: DiscoveryEnvironment): Candidates 
 export const automaticLocationCandidates = (
   environment: DiscoveryEnvironment,
   lmStudio: { readonly homePointer: Option.Option<string>; readonly downloadsFolder: Option.Option<string> },
-): readonly AutomaticLocationCandidates[] => [
-  { kind: "HuggingFaceCache", candidates: huggingFaceCacheCandidates(environment) },
-  { kind: "LmStudio", candidates: lmStudioCandidates(environment, lmStudio) },
-  { kind: "LlamaCpp", candidates: llamaCppCandidates(environment) },
-  { kind: "Ollama", candidates: ollamaCandidates(environment) },
-]
+): readonly AutomaticLocationCandidates[] => {
+  if (externalModelDiscoveryDisabled(environment)) return []
+  return [
+    { kind: "HuggingFaceCache", candidates: huggingFaceCacheCandidates(environment) },
+    { kind: "LmStudio", candidates: lmStudioCandidates(environment, lmStudio) },
+    { kind: "LlamaCpp", candidates: llamaCppCandidates(environment) },
+    { kind: "Ollama", candidates: ollamaCandidates(environment) },
+  ]
+}
 
 const LmStudioSettings = Schema.Struct({ downloadsFolder: Schema.optional(Schema.String) })
 

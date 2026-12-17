@@ -14,6 +14,7 @@ import { HARDWARE_BENCHMARK_TITLE } from "./benchmark"
 import { downloadContents } from "./data"
 import type { UnrunnableFile } from "./your-models"
 import type { MachineView, QuantView } from "./view"
+import { PORTABLE_STRIP_EXPLORE } from "../../portable-strip"
 
 /** A model found on this computer, as onboarding lists it: what it is and where it came from. */
 export interface DiscoveredModel {
@@ -156,15 +157,17 @@ export function OnboardingSurface({
               <ArrowRightIcon aria-hidden="true" className="size-3 text-slate-400 transition-colors group-hover:text-blue-600 dark:group-hover:text-blue-400" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onExploreHuggingFace ?? onFinish}
-            className="group inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-500 transition-colors hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-slate-400 dark:hover:text-blue-400"
-          >
-            <HuggingFaceLogo className="size-3.5" />
-            <span>Hugging Face</span>
-            <ArrowRightIcon aria-hidden="true" className="size-3 text-slate-400 transition-colors group-hover:text-blue-600 dark:group-hover:text-blue-400" />
-          </button>
+          {!PORTABLE_STRIP_EXPLORE && (
+            <button
+              type="button"
+              onClick={onExploreHuggingFace ?? onFinish}
+              className="group inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-500 transition-colors hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-slate-400 dark:hover:text-blue-400"
+            >
+              <HuggingFaceLogo className="size-3.5" />
+              <span>Hugging Face</span>
+              <ArrowRightIcon aria-hidden="true" className="size-3 text-slate-400 transition-colors group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onFinish}
@@ -266,15 +269,19 @@ export function OnboardingSurface({
           ) : (
             <div className={cn(cardClass, "px-5 py-6 text-center")}>
               <p className="text-[13px] text-slate-600 dark:text-slate-400">
-                No recommended model fits this computer yet.
+                {PORTABLE_STRIP_EXPLORE
+                  ? "No curated picks on this portable build. Add a local GGUF folder instead."
+                  : "No recommended model fits this computer yet."}
               </p>
-              <div className="mt-3">
-                <Button variant="outline" size="sm" onClick={onExploreHuggingFace ?? onFinish}>
-                  <HuggingFaceLogo className="size-3.5" />
-                  Explore Hugging Face
-                  <ArrowRightIcon className="size-3.5" />
-                </Button>
-              </div>
+              {!PORTABLE_STRIP_EXPLORE && (
+                <div className="mt-3">
+                  <Button variant="outline" size="sm" onClick={onExploreHuggingFace ?? onFinish}>
+                    <HuggingFaceLogo className="size-3.5" />
+                    Explore Hugging Face
+                    <ArrowRightIcon className="size-3.5" />
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

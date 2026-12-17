@@ -59,6 +59,11 @@ pub fn prepare(
     input: &ChatInput,
     bound: InputBound,
 ) -> Result<PreparedInput, ChatError> {
+    if host.chat_template_disabled() {
+        return Err(ChatError::InvalidRequest(
+            "chat template is disabled for this model".to_owned(),
+        ));
+    }
     let RenderedInput { request, images } = input.render(now(), host.media_placeholder())?;
     let selection = TemplateSelection::default();
     let chat = PreparedChat::prepare(host.templates(), host.tokenizer(), &request, &selection)?;

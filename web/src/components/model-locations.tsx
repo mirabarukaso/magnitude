@@ -11,6 +11,7 @@ import { SettingsRow } from "./settings-row"
 import { SkeletonLine } from "./page-skeletons"
 import { FolderPicker, choosePath, useNativeOpenPath } from "./folder-picker"
 import { modelLocationErrorNotice } from "./candidate-errors"
+import { PORTABLE_CLI_UI } from "../portable-strip"
 
 const locationNames: Record<ModelLocationKind, string> = { HuggingFaceCache: "Hugging Face cache", LmStudio: "LM Studio", LlamaCpp: "llama.cpp", Ollama: "Ollama", Folder: "Folder" }
 
@@ -20,6 +21,10 @@ const folderCount = (count: number) => `${count} ${count === 1 ? "folder" : "fol
 
 /** "Hugging Face cache, LM Studio · 1 folder": the automatic locations found and on, then how many folders are added. */
 export const modelLocationsSummary = (locations: readonly ModelLocation[]): string => {
+  if (PORTABLE_CLI_UI) {
+    const folders = locations.filter(location => location.kind === "Folder").length
+    return folders > 0 ? folderCount(folders) : "Only your added local folders (no Hugging Face / app caches)"
+  }
   const automatic = locations.flatMap(location => location.kind !== "Folder" && location.state === "Found" && location.enabled ? [locationNames[location.kind]] : [])
   const folders = locations.filter(location => location.kind === "Folder").length
   const parts = [...(automatic.length > 0 ? [automatic.join(", ")] : []), ...(folders > 0 ? [folderCount(folders)] : [])]
@@ -54,13 +59,15 @@ export function ModelLocationsManager({ locations, busy, notice, onToggle, onRem
   onRemove: (path: string) => void
   onAdd: () => void
 }) {
-  const automatic = locations.flatMap(location => location.kind === "Folder" ? [] : [{ ...location, kind: location.kind }])
+  const automatic = PORTABLE_CLI_UI ? [] : locations.flatMap(location => location.kind === "Folder" ? [] : [{ ...location, kind: location.kind }])
   const found = automatic.filter(location => location.state !== "NotFound")
   const missing = automatic.filter(location => location.state === "NotFound")
   const folders = locations.filter(location => location.kind === "Folder")
   return <div className="space-y-4">
     {notice && <ErrorNotice {...notice} />}
-    <section aria-label="Found on this computer" className="space-y-2">
+    {PORTABLE_CLI_UI
+      ? <p className="text-xs text-slate-500">Portable mode only uses folders you add below. Hugging Face cache and other apps’ model folders are not scanned.</p>
+      : <section aria-label="Found on this computer" className="space-y-2">
       <h3 className={sectionHeading}>Found on this computer</h3>
       {found.length === 0
         ? <p className="text-xs text-slate-500">No other apps’ model folders were found.</p>
@@ -80,14 +87,16 @@ export function ModelLocationsManager({ locations, busy, notice, onToggle, onRem
             {location.paths.map(({ path }) => <span key={path} className="block truncate" title={path}>{path}</span>)}</li>)}
         </ul>
       </details>}
-    </section>
+    </section>}
     <section aria-label="Your folders" className="space-y-2">
       <div className="flex items-center justify-between gap-3">
         <h3 className={sectionHeading}>Your folders</h3>
         <Button size="sm" variant="outline" disabled={busy} onClick={onAdd}><FolderPlusIcon />Add folder…</Button>
       </div>
       <p className="text-xs text-slate-500">{folders.length === 0
-        ? "Add a folder of GGUF files no other app manages, such as an external drive. Files added to it later appear automatically."
+        ? PORTABLE_CLI_UI
+          ? "Add a local folder of GGUF files (for example an external drive). Files added to it later appear automatically."
+          : "Add a folder of GGUF files no other app manages, such as an external drive. Files added to it later appear automatically."
         : "Magnitude watches these folders, so files added or deleted later appear or disappear."}</p>
       {folders.length > 0 && <ul className={listClass}>
         {folders.map(folder => <li key={folderPath(folder)} className={rowClass}>
@@ -131,7 +140,9 @@ export function ModelLocationsView() {
     : Result.isFailure(toggling) ? { title: "The location wasn’t changed", description: "Try again." }
     : undefined
   return <>
-    <p className="mb-5 text-[13px] text-slate-600 dark:text-slate-400">Where Magnitude looks for GGUF files. It reads them and never changes them.</p>
+    <p className="mb-5 text-[13px] text-slate-600 dark:text-slate-400">{PORTABLE_CLI_UI
+      ? "Local folders this portable install reads for GGUF files. It never changes them."
+      : "Where Magnitude looks for GGUF files. It reads them and never changes them."}</p>
     {Result.isFailure(locations) ? <ErrorNotice title="Couldn’t read model locations" description="Magnitude keeps looking in the locations it already uses." />
       : Result.isSuccess(locations) ? <ModelLocationsManager locations={locations.value.locations} busy={busy} notice={notice}
         onToggle={(kind, enabled) => setEnabled({ kind, enabled })} onRemove={path => removeFolder({ path })} onAdd={chooseFolder} />
