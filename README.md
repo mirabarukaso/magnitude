@@ -1,8 +1,36 @@
 # Magnitude (`portable` branch)
 
-Portable Windows **CLI + embedded browser UI** for running local GGUF models. No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub, no cloud provider catalogs / cloud inference gateways. Allowed outbound: non-HF web search (when configured) and **loopback-only** OTLP.
+**Unofficial portable fork build** of [Magnitude](https://github.com/magnitudedev/magnitude): Windows **CLI + embedded browser UI** for local GGUF models. This is **not** the official Magnitude Desktop app, NSIS installer, or hosted release channel.
 
-How to build, run, and call the API: **[docs/portable.md](docs/portable.md)** · OpenAI routes: **[docs/openai-api.md](docs/openai-api.md)** · Merging / rebasing `main`: **[docs/portable-merge.md](docs/portable-merge.md)** (strip checklist before shipping).
+No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub, no cloud provider catalogs / cloud inference gateways. Allowed outbound: non-HF web search (when configured) and **loopback-only** OTLP.
+
+License: [Apache-2.0](LICENSE) (same as upstream).
+
+**Docs (English only on this branch):**
+
+| Doc | Purpose |
+|-----|---------|
+| [docs/portable.md](docs/portable.md) | Build, layout, env, Models / Measure / Load, API overview |
+| [docs/openai-api.md](docs/openai-api.md) | OpenAI-compatible routes and examples |
+| [docs/portable-merge.md](docs/portable-merge.md) | Rebase/merge `main` strip checklist |
+| [docs/portable-release.md](docs/portable-release.md) | Fork, default branch, GitHub Release, checksums, smoke test |
+
+## Download and run
+
+1. From **this fork’s** [GitHub Releases](../../releases) (after a release is published), download the portable zip only — e.g. `magnitude-portable-windows-<version>-windows-x64-msvc.zip`.
+2. Extract into a folder (or over an existing portable tree to upgrade).
+3. Run `run-portable.cmd`.
+4. Point Model locations at a local GGUF folder; use **Measure** then **Load**.
+
+Details: [docs/portable-release.md](docs/portable-release.md) · day-to-day layout: [docs/portable.md](docs/portable.md).
+
+## Support / Issues
+
+Please file bugs and feature requests against the **official** Magnitude repository:
+
+**https://github.com/magnitudedev/magnitude/issues**
+
+Do not use this fork’s issue tracker for upstream product bugs. For portable-packaging questions that only apply to this fork’s zip or docs, prefer a short note in the Release discussion or a fork issue that clearly states it is fork-specific — still prefer the official tracker when the behavior exists on `main` as well.
 
 ## vs `main`
 
@@ -52,6 +80,8 @@ How to build, run, and call the API: **[docs/portable.md](docs/portable.md)** ·
 
 ## Engineering notes
 
-Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs (unchanged English engineering docs).
+Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs (unchanged English engineering docs). Portable-facing README and `docs/portable*.md` / `docs/openai-api.md` on this branch are maintained in **English only**.
 
 **Upgrading from `main`:** rebase or merge, then run the strip checklist in [docs/portable-merge.md](docs/portable-merge.md) before the next portable build. Assume Hub / Explore / cloud catalog / remote OTLP / HF UI copy will reappear and cut them again.
+
+**Publishing a fork Release:** [docs/portable-release.md](docs/portable-release.md) (push `portable`, set default branch, tag, attach zip + SHA-256).
