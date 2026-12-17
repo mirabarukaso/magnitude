@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogTitle } from "../ui/dialog"
 import { candidateErrorNotice } from "../candidate-errors"
 import { Badge, RepositoryLink } from "./parts"
 import { methodName } from "./data"
+import { PORTABLE_CLI_UI } from "../../portable-strip"
 
 /** The drafter the user picked: the preselected one, none, a listed candidate, or one they entered by reference. */
 export type DrafterSelection =
@@ -46,11 +47,17 @@ export function useDrafters(target: DrafterTarget, selection: DrafterSelection) 
     : Result.isSuccess(checked) && !checked.waiting ? { _tag: "Checked", entered: checked.value.entered }
     : Result.isFailure(checked) ? { _tag: "Failed", message: Option.match(Cause.failureOption(checked.cause), { onNone: () => "Check the reference, then try again.", onSome: error => candidateErrorNotice(error).description ?? "Check the reference, then try again." }) }
     : { _tag: "Checking" }
-  const preselected = preselectedDrafterCandidate(candidates ?? [])
+  const usableHere = (candidate: DrafterCandidate) =>
+    !PORTABLE_CLI_UI
+    || candidate.reference._tag === "Embedded"
+    || candidate.reference._tag === "Local"
+    || (candidate.onThisComputer && drafterCandidateDownloadBytes(candidate) === 0)
+  const pool = (candidates ?? []).filter(usableHere)
+  const preselected = preselectedDrafterCandidate(PORTABLE_CLI_UI ? pool : (candidates ?? []))
   const picked = selection._tag === "Candidate" ? Option.some(selection.candidate)
     : entered._tag === "Checked" ? entered.entered : Option.none<DrafterCandidate>()
   const chosen = selection._tag === "None" ? Option.none<DrafterCandidate>()
-    : Option.isSome(picked) && drafterCandidateSelectable(picked.value) ? picked : preselected
+    : Option.isSome(picked) && drafterCandidateSelectable(picked.value) && usableHere(picked.value) ? picked : preselected
   return { candidates, failed: Result.isFailure(listed), entered, chosen }
 }
 
@@ -87,9 +94,12 @@ function Radio({ checked }: { checked: boolean }) {
 /** One drafter: its method, where it comes from, and what it costs; a download says its size, one already here the memory it adds. */
 function CandidateRow({ candidate, checked, recommended, onSelect }: { candidate: DrafterCandidate; checked: boolean; recommended: boolean; onSelect: () => void }) {
   const usable = drafterCandidateSelectable(candidate)
-  const download = drafterCandidateDownloadBytes(candidate)
+  const download = PORTABLE_CLI_UI ? 0 : drafterCandidateDownloadBytes(candidate)
   const memory = usable && download === 0 && candidate.verdict._tag === "Bound" ? candidate.verdict.memoryBytes : 0
   const rejection = drafterCandidateWarning(candidate)
+  const fileHint = candidate.reference._tag === "Local" ? candidate.reference.path.split(/[\\/]/).filter(Boolean).at(-1)
+    : candidate.reference._tag === "HuggingFace" ? candidate.reference.path.split(/[\\/]/).filter(Boolean).at(-1)
+    : candidate.name
   return <button type="button" disabled={!usable} onClick={onSelect}
     className={cn("flex w-full items-start gap-3 px-3 py-2.5 text-left text-[13px]", checked ? "bg-blue-50/60 dark:bg-slate-800" : "hover:bg-slate-50 dark:hover:bg-slate-800/50", !usable && "cursor-not-allowed")}>
     <Radio checked={checked} />
@@ -98,38 +108,43 @@ function CandidateRow({ candidate, checked, recommended, onSelect }: { candidate
         <LightningIcon weight="fill" className={cn("size-3.5 shrink-0", usable ? "text-orange-500" : "text-slate-400")} />
         <span className="truncate">{methodOf(candidate)}</span>
         {recommended && <Badge tone="blue">Recommended</Badge>}
-        {candidate.onThisComputer && candidate.reference._tag !== "Embedded" && <Badge>Downloaded</Badge>}
+        {candidate.onThisComputer && candidate.reference._tag !== "Embedded" && <Badge>{PORTABLE_CLI_UI ? "On this computer" : "Downloaded"}</Badge>}
       </span>
       <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-slate-500">
         <span>{candidate.label}</span>
-        {candidate.reference._tag === "HuggingFace" && <>·<RepositoryLink repository={candidate.reference.repository}>{candidate.reference.repository}</RepositoryLink></>}
+        {fileHint && <>·<span className="truncate font-mono text-[11px]">{fileHint}</span></>}
+        {!PORTABLE_CLI_UI && candidate.reference._tag === "HuggingFace" && <>·<RepositoryLink repository={candidate.reference.repository}>{candidate.reference.repository}</RepositoryLink></>}
         {memory > 0 && <>· <span>+{formatStorageSize(memory)} memory</span></>}
       </span>
       {usable && candidate.lineage === "Fingerprint" && <span className="mt-1 flex items-center gap-1 text-xs text-orange-700 dark:text-orange-300"><WarningIcon className="size-3.5 shrink-0" />Not trained for this model. It may guess right less often.</span>}
       {Option.isSome(rejection) && <span className="mt-1 flex items-center gap-1 text-xs text-red-600 dark:text-red-400"><XCircleIcon className="size-3.5 shrink-0" />{rejection.value}</span>}
     </span>
-    {usable && <span className="shrink-0 text-xs tabular-nums text-slate-500">{download > 0 ? formatStorageSize(download) : "No download"}</span>}
+    {usable && !PORTABLE_CLI_UI && <span className="shrink-0 text-xs tabular-nums text-slate-500">{download > 0 ? formatStorageSize(download) : "No download"}</span>}
   </button>
 }
 
 /** A box for a drafter the list didn't find: a Hugging Face repository or link, or a file on this computer. */
 function OtherDrafter({ other, check }: { other: EnteredDrafter; check: (reference: string) => void }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(PORTABLE_CLI_UI)
   const [entry, setEntry] = useState("")
   if (!open) return <button type="button" onClick={() => setOpen(true)}
     className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"><PlusIcon className="size-3" />Use a different drafter…</button>
   const checking = other._tag === "Checking"
   return <div className="mt-2">
     <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (entry.trim()) check(entry.trim()) }}>
-      <Input autoFocus aria-label="Different drafter" value={entry} onChange={event => setEntry(event.target.value)} disabled={checking} placeholder="Hugging Face repo or link (owner/repo, owner/repo/file.gguf), or a file path" className="h-8 flex-1 text-xs" />
+      <Input autoFocus aria-label="Different drafter" value={entry} onChange={event => setEntry(event.target.value)} disabled={checking}
+        placeholder={PORTABLE_CLI_UI ? "Absolute path to a local drafter GGUF file" : "Hugging Face repo or link (owner/repo, owner/repo/file.gguf), or a file path"}
+        className="h-8 flex-1 text-xs" />
       <Button size="sm" type="submit" disabled={checking || entry.trim() === ""}>{checking ? <><CircleNotchIcon className="motion-safe:animate-spin" />Checking…</> : "Check"}</Button>
-      <Button size="sm" variant="ghost" type="button" onClick={() => setOpen(false)}>Cancel</Button>
+      {!PORTABLE_CLI_UI && <Button size="sm" variant="ghost" type="button" onClick={() => setOpen(false)}>Cancel</Button>}
     </form>
     {other._tag === "Failed"
       ? <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">{other.message}</p>
       : other._tag === "Checked" && Option.isNone(other.entered)
         ? <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">Magnitude couldn't find a drafter there.</p>
-        : <p className="mt-1.5 text-[11px] text-slate-500">Magnitude loads it with this model to check it pairs, and how much memory it adds.</p>}
+        : <p className="mt-1.5 text-[11px] text-slate-500">{PORTABLE_CLI_UI
+          ? "Portable mode only uses drafters already on disk. Paste a local GGUF path."
+          : "Magnitude loads it with this model to check it pairs, and how much memory it adds."}</p>}
   </div>
 }
 
@@ -141,10 +156,16 @@ export function DrafterPicker({ target, selection, onSelect }: { target: Drafter
   const { candidates, entered, chosen } = useDrafters(target, selection)
   if (candidates === null) return <p role="status" className="flex items-center gap-1.5 text-xs text-slate-500"><CircleNotchIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />Finding drafters…</p>
   const extra = selection._tag === "Candidate" ? [selection.candidate] : entered._tag === "Checked" ? Option.toArray(entered.entered) : []
-  const listed = [...candidates, ...extra.filter(candidate => !candidates.some(listedCandidate => drafterKey(listedCandidate) === drafterKey(candidate)))]
+  const localOnly = (candidate: DrafterCandidate) =>
+    candidate.reference._tag === "Embedded"
+    || candidate.reference._tag === "Local"
+    || (candidate.onThisComputer && drafterCandidateDownloadBytes(candidate) === 0)
+  const source = PORTABLE_CLI_UI ? candidates.filter(localOnly) : candidates
+  const listed = [...source, ...extra.filter(candidate => (!PORTABLE_CLI_UI || localOnly(candidate)) && !source.some(listedCandidate => drafterKey(listedCandidate) === drafterKey(candidate)))]
   const chosenKey = Option.map(chosen, drafterKey)
-  const recommended = Option.map(preselectedDrafterCandidate(candidates), drafterKey)
+  const recommended = Option.map(preselectedDrafterCandidate(source), drafterKey)
   return <div>
+    {PORTABLE_CLI_UI && <p className="mb-2 text-xs text-slate-500">Only drafters already on this computer. Hugging Face downloads are disabled.</p>}
     <div role="radiogroup" aria-label="Drafter" className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-750 dark:border-slate-750 dark:bg-slate-850">
       {listed.map(candidate => <CandidateRow key={drafterKey(candidate)} candidate={candidate} checked={Option.contains(chosenKey, drafterKey(candidate))}
         recommended={Option.contains(recommended, drafterKey(candidate))} onSelect={() => onSelect({ _tag: "Candidate", candidate })} />)}
@@ -153,7 +174,8 @@ export function DrafterPicker({ target, selection, onSelect }: { target: Drafter
         <span className="flex-1"><span className="block font-medium">No drafter</span><span className="mt-0.5 block text-xs text-slate-500">Generates one token at a time, without speculative decoding</span></span>
       </button>
     </div>
-    <OtherDrafter other={entered} check={reference => onSelect({ _tag: "Entered", reference })} />
+    {!PORTABLE_CLI_UI && <OtherDrafter other={entered} check={reference => onSelect({ _tag: "Entered", reference })} />}
+    {PORTABLE_CLI_UI && listed.length === 0 && <p className="mt-2 text-xs text-slate-500">No local drafter found for this model.</p>}
   </div>
 }
 
@@ -166,7 +188,7 @@ export function DrafterSection({ target, selection, onSelect }: { target: Drafte
   const { candidates, failed, chosen } = useDrafters(target, selection)
   if (failed) return <span />
   if (candidates === null) return <span role="status" className="flex items-center gap-1.5 text-xs text-slate-500"><CircleNotchIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />Finding a drafter…</span>
-  const download = Option.match(chosen, { onNone: () => 0, onSome: drafterCandidateDownloadBytes })
+  const download = PORTABLE_CLI_UI ? 0 : Option.match(chosen, { onNone: () => 0, onSome: drafterCandidateDownloadBytes })
   return <>
     <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}
       title="A drafter is a small model that drafts tokens ahead to speed up replies."
@@ -187,7 +209,7 @@ const dialogAction = (model: LocalModel, selection: DrafterSelection, chosen: Op
     onNone: () => Option.isSome(attached) ? "Turn off drafter" : "Keep without a drafter",
     onSome: candidate => {
       if (Option.contains(attached, referenceKey(candidate.reference)) && selection._tag !== "None") return "Keep this drafter"
-      const download = drafterCandidateDownloadBytes(candidate)
+      const download = PORTABLE_CLI_UI ? 0 : drafterCandidateDownloadBytes(candidate)
       return download > 0 ? `Download ${formatStorageSize(download)} and use` : "Use this drafter"
     },
   })

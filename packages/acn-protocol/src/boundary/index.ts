@@ -1,3 +1,4 @@
+export * from "./chat"
 export { Changes } from "./changes"
 export { Session } from "./session"
 export { Configuration } from "./configuration"

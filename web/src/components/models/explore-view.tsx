@@ -30,6 +30,7 @@ import { Input } from "../ui/input"
 import { DeviceCodePanel, type DeviceCode } from "../hugging-face"
 import type { NoticeContent } from "../error-notice"
 import { HuggingFaceLogo, type ModelLab } from "../model-logo"
+import { PORTABLE_STRIP_EXPLORE } from "../../portable-strip"
 import {
   Badge,
   InteractiveMiniPlacementBar,
@@ -1070,6 +1071,7 @@ export function ExploreView({
   }
 
   const renderPopularSection = (popular: PopularHuggingFaceState | undefined) => {
+    if (PORTABLE_STRIP_EXPLORE) return null
     if (!popular) {
       return <ExploreIdle withPicks={picks.length > 0} />
     }

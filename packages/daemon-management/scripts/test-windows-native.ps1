@@ -26,6 +26,13 @@ try {
   & (Join-Path $testRoot 'windows-cli-launcher-test.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Native Windows foreground launcher acceptance failed.' }
   & cl.exe /nologo /W4 /WX /O2 /std:c11 /D_WIN32_WINNT=0x0A00 /D_CRT_SECURE_NO_WARNINGS `
+    (Join-Path $packageRoot 'native\windows-cli-home-resolve.c') `
+    (Join-Path $packageRoot 'native\windows-cli-home-resolve-test.c') /Fe:windows-cli-home-resolve-test.exe `
+    /link shell32.lib ole32.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Native Windows MAGNITUDE_HOME resolve compilation failed.' }
+  & (Join-Path $testRoot 'windows-cli-home-resolve-test.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Native Windows MAGNITUDE_HOME resolve acceptance failed.' }
+  & cl.exe /nologo /W4 /WX /O2 /std:c11 /D_WIN32_WINNT=0x0A00 /D_CRT_SECURE_NO_WARNINGS `
     (Join-Path $packageRoot 'native\windows-security.c') (Join-Path $packageRoot 'native\windows-pipe.c') (Join-Path $packageRoot 'native\windows-pipe-test.c') /Fe:windows-pipe-test.exe /link advapi32.lib
   if ($LASTEXITCODE -ne 0) { throw 'Native Windows pipe compilation failed.' }
   & (Join-Path $testRoot 'windows-pipe-test.exe')

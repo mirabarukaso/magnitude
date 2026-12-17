@@ -53,6 +53,11 @@ export interface GlobalStoragePaths {
 }
 
 export function defaultGlobalStorageRoot(): string {
+  const data = process.env.MAGNITUDE_DATA_DIR?.trim()
+  if (data) return data
+  if (process.env.MAGNITUDE_DEV_DATA_DIR !== undefined) return process.env.MAGNITUDE_DEV_DATA_DIR
+  const home = process.env.MAGNITUDE_HOME?.trim()
+  if (home) return join(home, '.magnitude')
   return join(homedir(), '.magnitude')
 }
 

@@ -1,64 +1,50 @@
-import { useState } from "react"
-import { ArrowUpRightIcon, CaretDownIcon } from "@phosphor-icons/react"
+import { useState, type ReactNode } from "react"
+import { ArrowUpRightIcon, CaretDownIcon, PlugsIcon } from "@phosphor-icons/react"
 import { CopyCommand } from "./copy-command"
+import { pageLayout } from "./page-layout"
 import { exampleRequest } from "./example-request"
 
-/** The inference API for other apps; from another device it describes the key that device must send. */
-export function OtherApps({ origin, model, platform, remote = false, networkAccess = false, onOpenSettings }: {
+const docs = "https://docs.magnitude.dev"
+const inlineLink = "inline-flex items-center gap-0.5 font-medium text-slate-700 hover:underline dark:text-slate-300"
+
+function DocsLink({ path, children }: { path: string; children: ReactNode }) {
+  return <a href={`${docs}${path}`} target="_blank" rel="noreferrer" className={inlineLink}>{children}<ArrowUpRightIcon aria-hidden="true" className="size-3.5" /></a>
+}
+
+/** OpenAI-compatible inference API for HTTP clients. */
+export function OtherApps({ origin, model, platform, remote = false, networkAccess = false, anthropicApi = false, onOpenSettings }: {
   origin: string
   model: string | undefined
   platform: string
   remote?: boolean
   networkAccess?: boolean
+  anthropicApi?: boolean
   onOpenSettings: () => void
 }) {
-  const [protocol, setProtocol] = useState<"OpenAI" | "Anthropic">("OpenAI")
-  const [example, toggle] = useState(false)
-  const urls = { OpenAI: origin + "/inference/v1", Anthropic: origin + "/inference/anthropic" }
-  const docs = "https://docs.magnitude.dev/integrations/other-agents"
-  return (
-    <section className="workspace-api" aria-label="Manual setup">
-      <div className="workspace-sectionhead">
-        <h2>Manual setup</h2>
-        <a href={docs} target="_blank" rel="noreferrer">
-          Learn more <ArrowUpRightIcon size={13} />
-        </a>
+  const [showExample, setShowExample] = useState(false)
+  const baseUrl = `${origin}/inference/v1`
+  return <section aria-label="OpenAI-compatible API">
+    <h2 className={pageLayout.harnessHeading}>OpenAI-compatible API</h2>
+    <article className={`${pageLayout.harnessGrid} ${pageLayout.harnessCard}`}>
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-slate-800 dark:text-blue-400"><PlugsIcon aria-hidden="true" className="size-4" /></span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-medium">Base URL</h3>
+          <p className="mt-0.5 text-xs text-slate-500">{remote ? "Served by the computer running Magnitude." : "Chat Completions and models list at /inference/v1."}{" "}<DocsLink path="/api/openai">API docs</DocsLink></p>
+        </div>
       </div>
-      <div className="workspace-api-body">
-        <div className="workspace-protocols">
-          {(["OpenAI", "Anthropic"] as const).map((p) => (
-            <button key={p} aria-pressed={p === protocol} onClick={() => setProtocol(p)}>
-              {p} compatible
-            </button>
-          ))}
+      <div className="mt-3 pl-11">
+        <div className="mb-2 flex items-baseline justify-between gap-4 text-xs text-slate-500"><span className="font-medium text-slate-700 dark:text-slate-300">Endpoint</span><span>{remote ? "Send the Network access key" : "Any API key works"}</span></div>
+        <CopyCommand command={baseUrl} label="Copy base URL" />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-500">
+          {anthropicApi
+            ? <p>Anthropic-compatible path: <code>/inference/anthropic</code>.</p>
+            : <p>Need Anthropic? Enable it under Settings → Network.</p>}
+          <button type="button" aria-expanded={showExample} aria-controls="other-apps-example" onClick={() => setShowExample(value => !value)} className="inline-flex cursor-pointer items-center gap-1 font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100">Example request<CaretDownIcon aria-hidden="true" className={`size-3.5 transition-transform ${showExample ? "rotate-180" : ""}`} /></button>
         </div>
-
-        <div className="workspace-endpoints">
-          <div className="workspace-endpoint">
-            <h3>Base URL</h3>
-            <CopyCommand key={protocol} label={"Copy " + protocol + " base URL"} command={urls[protocol]} />
-          </div>
-        </div>
-        <div className="workspace-api-help">
-          <span>
-            {remote ? "Send the Network access key · Copy the key from Network access in " : networkAccess ? "Any API key works · Other devices use the address and API key under Network access in " : "Any API key works · "}
-            <button onClick={onOpenSettings}>{remote || networkAccess ? "Settings" : "Network access in Settings"}</button>
-          </span>
-          {protocol === "OpenAI" && (
-            <button aria-expanded={example} onClick={() => toggle(!example)}>
-              Example request
-              <CaretDownIcon size={13} />
-            </button>
-          )}
-        </div>
-        {example && protocol === "OpenAI" && (
-          <CopyCommand
-            multiline
-            command={exampleRequest(urls.OpenAI, model ?? "MODEL_ID", platform, remote)}
-            label="Copy example request"
-          />
-        )}
+        {showExample && <div id="other-apps-example" className="mt-3"><CopyCommand multiline command={exampleRequest(baseUrl, model ?? "MODEL_ID", platform, remote)} label="Copy example request" /></div>}
       </div>
-    </section>
-  )
+      <p className="mt-3 pl-11 text-xs text-slate-500">{remote ? "Copy the key from Network access in " : networkAccess ? "Other devices use the address and API key under Network access in " : "To use it from another device, turn on network access in "}<button type="button" onClick={onOpenSettings} className={`${inlineLink} cursor-pointer`}>Settings</button>.</p>
+    </article>
+  </section>
 }

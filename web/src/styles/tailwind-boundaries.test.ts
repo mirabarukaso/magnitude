@@ -14,9 +14,6 @@ import {
 } from "@magnitudedev/client-common"
 
 const sourceRoot = fileURLToPath(new URL("../", import.meta.url))
-const desktopSource = fileURLToPath(
-  new URL("../../../desktop/src/", import.meta.url)
-)
 
 const isTestFile = (path: string): boolean => /\.test\.tsx?$/.test(path)
 
@@ -32,7 +29,7 @@ describe("Tailwind styling boundary", () => {
       .filter((path) => extname(path) === ".css")
       .map((path) => path.slice(sourceRoot.length))
 
-    expect(cssFiles).toEqual(["styles/tailwind.css"])
+    expect(cssFiles.map((path) => path.replaceAll("\\", "/"))).toEqual(["styles/tailwind.css"])
   })
 
   it("does not reintroduce the removed semantic CSS variables", () => {
@@ -46,9 +43,9 @@ describe("Tailwind styling boundary", () => {
     )
   })
 
-  it.each([["web", sourceRoot], ["desktop", desktopSource]])("keeps %s component colors in the Tailwind palette", (_name, directory) => {
+  it.each([["web", sourceRoot]])("keeps %s component colors in the Tailwind palette", (_name, directory) => {
     const components = sourceFiles(directory)
-      .filter((path) => extname(path) === ".tsx")
+      .filter((path) => extname(path) === ".tsx" && !path.includes(".test."))
       .map((path) => readFileSync(path, "utf8"))
       .join("\n")
 

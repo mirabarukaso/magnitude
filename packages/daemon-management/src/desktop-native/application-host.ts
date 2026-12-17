@@ -15,14 +15,26 @@ import { applicationStateDirectory } from "./application-state-directory"
 import { LINUX_DESKTOP_EXECUTABLE_PATH } from "@magnitudedev/release/executables"
 import { NativeMacApplicationInstallation, waitForMacApplicationInstallation } from "./mac-update-installation"
 import { macOpenProxyEnvArguments } from "./proxy-environment"
+import {
+  magnitudeProfileIsolated,
+  resolveMagnitudeDataDirectory,
+  resolveMagnitudeHome,
+  resolveMagnitudeStateOverride,
+} from "./magnitude-paths"
 
 export const makeDesktopApplicationHost = (developmentRepository: Option.Option<string>, windowsNative?: {
   readonly host: Layer.Layer<NativeHost, NativeHostUnavailable>
   readonly observer: Layer.Layer<WindowsProcessObserver, WindowsProcessObserverUnavailable>
 }) => {
   const development = Option.isSome(developmentRepository)
-  const desktopIsolatedProfile = development || process.env.MAGNITUDE_DEV_DATA_DIR !== undefined
-  const desktopDataDirectory = process.env.MAGNITUDE_DEV_DATA_DIR ?? join(homedir(), development ? ".magnitude-desktop-dev" : ".magnitude")
+  const magnitudeHome = resolveMagnitudeHome(process.env, homedir())
+  const desktopIsolatedProfile = magnitudeProfileIsolated({
+    acceptance: false, development, environment: process.env,
+  })
+  const desktopDataDirectory = resolveMagnitudeDataDirectory({
+    environment: process.env, home: magnitudeHome, platform: process.platform,
+    acceptance: false, development,
+  })
   const desktopServicePort = resolveServicePort({
     dataDirectory: desktopDataDirectory,
     isolated: desktopIsolatedProfile,
@@ -56,7 +68,7 @@ export const makeDesktopApplicationHost = (developmentRepository: Option.Option<
   })
   const applicationDataDirectory = Effect.succeed(desktopDataDirectory)
   const stateDirectory = applicationDataDirectory.pipe(Effect.flatMap(dataDirectory =>
-    applicationStateDirectory({ platform: process.platform, dataDirectory, override: Option.fromNullable(process.env.MAGNITUDE_DESKTOP_STATE_DIR) })))
+    applicationStateDirectory({ platform: process.platform, dataDirectory, override: resolveMagnitudeStateOverride(process.env) })))
   const endpoint = process.platform === "win32" ? stateDirectory.pipe(Effect.flatMap(directory => Effect.flatMap(NativeHost, native => native.inspectEndpoint(directory))),
     Effect.provide(hostNative),
     Effect.mapError(error => new ApplicationControlFailed({ message: error.message })),
@@ -77,12 +89,9 @@ export const makeDesktopApplicationHost = (developmentRepository: Option.Option<
       // An inherited ELECTRON_RUN_AS_NODE (e.g. from a VS Code terminal) would start the app as bare Node.
       const environment = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, MAGNITUDE_SHELL_ENV_INHERITED: "1" }
       if (Option.isSome(developmentRepository)) {
-        const repository = developmentRepository.value
-        const executable = join(repository, "node_modules/electron/dist", process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : process.platform === "win32" ? "electron.exe" : "electron")
-        yield* exists(executable)
-        yield* exists(join(repository, "desktop/out/main/main.js"))
-        yield* requireLaunchSession
-        return yield* launchApplicationProcess({ executable, arguments: [join(repository, "desktop"), ...argumentsForIntent], environment }, observe)
+        return yield* new ApplicationLaunchFailed({
+          message: "Electron Desktop was removed on the portable branch. Use `magnitude serve` (headless) instead of launching a desktop app.",
+        })
       }
       if (process.platform === "darwin") {
         const bundle = yield* resolveMacApplicationPath(process.execPath, homedir(), process.env.MAGNITUDE_DESKTOP_PATH)

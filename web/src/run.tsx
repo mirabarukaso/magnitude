@@ -16,10 +16,11 @@ import { ServiceConnectionProvider } from "./service-view"
 import { App, AppShell } from "./app"
 import { ChatSkeleton } from "./components/chat/skeletons"
 import { OnboardingStarting } from "./components/models/onboarding"
-import { onboardingCompletedHere } from "./components/models/onboarding-record"
+import { onboardingCompletedHere, recordOnboardingCompleted } from "./components/models/onboarding-record"
 import { ErrorBoundary } from "./components/error-boundary"
 import { ErrorNotice } from "./components/error-notice"
 import { RemoteAccessProvider, SignIn } from "./remote-access"
+import { PORTABLE_CLI_UI } from "./portable-strip"
 
 export interface ApplicationEntry<E> {
   readonly host: ApplicationHost
@@ -34,12 +35,13 @@ export interface ApplicationEntry<E> {
 
 /** The app before it has reached the service: a non-interactive Chat skeleton for returning users, or onboarding when this window hasn’t finished it. */
 function BootShell({ platform }: { platform: string | undefined }) {
-  const onboarded = onboardingCompletedHere()
+  if (PORTABLE_CLI_UI) recordOnboardingCompleted(true)
+  const onboarded = PORTABLE_CLI_UI || onboardingCompletedHere()
   return <>
     <AppShell page="chat" platform={platform} serviceState={onboarded ? "starting" : "unavailable"}>
       {onboarded ? <ChatSkeleton startingService /> : null}
     </AppShell>
-    {!onboarded && <OnboardingStarting />}
+    {!PORTABLE_CLI_UI && !onboarded && <OnboardingStarting />}
   </>
 }
 

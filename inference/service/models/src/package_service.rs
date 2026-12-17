@@ -308,9 +308,27 @@ pub fn serving_configuration_fingerprint(
     bundle_key: &ServableModelBundleKey,
     profile: &ServingProfile,
 ) -> String {
+    serving_configuration_fingerprint_with_template(bundle_key, profile, &Default::default())
+}
+
+/// Fingerprint including chat-template choice so Path/Off overrides replace a resident host.
+pub fn serving_configuration_fingerprint_with_template(
+    bundle_key: &ServableModelBundleKey,
+    profile: &ServingProfile,
+    chat_template: &magnitude_service_contracts::models::ChatTemplateChoice,
+) -> String {
+    use magnitude_service_contracts::models::ChatTemplateChoice;
     let mut digest = Sha256::new();
     digest.update(bundle_key.0.as_bytes());
     digest.update(profile.context_length.to_le_bytes());
+    match chat_template {
+        ChatTemplateChoice::Model => digest.update(b"model"),
+        ChatTemplateChoice::Off => digest.update(b"off"),
+        ChatTemplateChoice::Path { path } => {
+            digest.update(b"path");
+            digest.update(path.to_string_lossy().as_bytes());
+        }
+    }
     format!("{:x}", digest.finalize())
 }
 

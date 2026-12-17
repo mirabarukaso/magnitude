@@ -6,6 +6,7 @@ import { ModelLocationsManager, modelLocationsSummary } from "./model-locations"
 import { DirectoryEntries, choosePath, type NativeOpenPath } from "./folder-picker"
 import { candidateErrorNotice, modelLocationErrorNotice } from "./candidate-errors"
 import { DirectoryNotFound, DrafterNotUsable, HuggingFaceAccessRequired, InvalidModelReference, ModelRepositoryNotFound, ModelSourceUnavailable } from "@magnitudedev/sdk"
+import { PORTABLE_CLI_UI } from "../portable-strip"
 
 const locations: ModelLocation[] = [
   { kind: "HuggingFaceCache", paths: [
@@ -24,12 +25,26 @@ describe("model locations", () => {
   const manager = (entries: readonly ModelLocation[]) => renderToStaticMarkup(<ModelLocationsManager locations={entries} busy={false} notice={undefined} onToggle={() => {}} onRemove={() => {}} onAdd={() => {}} />)
   const html = manager(locations)
   it("summarizes the locations found and on, then the folder count, in one row", () => {
+    if (PORTABLE_CLI_UI) {
+      expect(modelLocationsSummary(locations)).toBe("1 folder")
+      expect(modelLocationsSummary([...locations, { ...locations[3]!, paths: [{ path: "/models", state: "Found" }] }])).toBe("2 folders")
+      expect(modelLocationsSummary([{ ...locations[1]!, enabled: true }])).toBe("Only your added local folders (no Hugging Face / app caches)")
+      expect(modelLocationsSummary([locations[2]!])).toBe("Only your added local folders (no Hugging Face / app caches)")
+      return
+    }
     expect(modelLocationsSummary(locations)).toBe("Hugging Face cache · 1 folder")
     expect(modelLocationsSummary([...locations, { ...locations[3]!, paths: [{ path: "/models", state: "Found" }] }])).toBe("Hugging Face cache · 2 folders")
     expect(modelLocationsSummary([{ ...locations[1]!, enabled: true }])).toBe("LM Studio")
     expect(modelLocationsSummary([locations[2]!])).toBe("Magnitude isn’t looking anywhere else for models")
   })
   it("lists found automatic locations with every directory found and one on/off switch, and tucks away the ones not found", () => {
+    if (PORTABLE_CLI_UI) {
+      expect(html).toContain("Portable mode only uses folders you add below")
+      expect(html).not.toContain("Found on this computer")
+      expect(html).not.toContain('aria-label="Look for models in Hugging Face cache"')
+      expect(html.match(/role="switch"/g)).toBeNull()
+      return
+    }
     expect(html).toContain("Hugging Face cache")
     expect(html).toMatch(/Hugging Face cache.*\/Volumes\/hf\/hub.*\/Users\/me\/.cache\/huggingface\/hub.*Look for models in Hugging Face cache/)
     expect(html).toContain("/Users/me/.lmstudio/models")
@@ -44,7 +59,9 @@ describe("model locations", () => {
     expect(html).toContain('aria-label="Remove /Volumes/External/models"')
     expect(html.indexOf("Your folders")).toBeLessThan(html.indexOf("Add folder…"))
     expect(html.indexOf("Add folder…")).toBeLessThan(html.indexOf("Remove /Volumes"))
-    expect(html.indexOf("Not found on this computer")).toBeLessThan(html.indexOf("Your folders"))
+    if (!PORTABLE_CLI_UI) {
+      expect(html.indexOf("Not found on this computer")).toBeLessThan(html.indexOf("Your folders"))
+    }
   })
   it("keeps directories it can't read in view with what to do, and summarizes only locations with one found", () => {
     const unreadable: ModelLocation[] = [
@@ -57,6 +74,15 @@ describe("model locations", () => {
       { kind: "Folder", paths: [{ path: "/srv/models", state: "Unreadable" }], enabled: true, automatic: false, state: "Unreadable" },
     ]
     const html = manager(unreadable)
+    if (PORTABLE_CLI_UI) {
+      expect(modelLocationsSummary(unreadable)).toBe("1 folder")
+      expect(modelLocationsSummary([{ ...unreadable[1]!, paths: [{ path: "/var/lib/ollama", state: "Unreadable" }], state: "Unreadable" }]))
+        .toBe("Only your added local folders (no Hugging Face / app caches)")
+      expect(html).not.toContain('aria-label="Look for models in Ollama"')
+      expect(html).toContain("Can’t read · /srv/models")
+      expect(html).toContain("Give your account read access to it.")
+      return
+    }
     expect(modelLocationsSummary(unreadable)).toBe("Hugging Face cache, Ollama · 1 folder")
     expect(modelLocationsSummary([{ ...unreadable[1]!, paths: [{ path: "/var/lib/ollama", state: "Unreadable" }], state: "Unreadable" }]))
       .toBe("Magnitude isn’t looking anywhere else for models")
@@ -71,13 +97,20 @@ describe("model locations", () => {
   it("tells a system Ollama install to grant read access or set OLLAMA_MODELS, and only Ollama", () => {
     const ollama: ModelLocation = { kind: "Ollama", paths: [{ path: "/usr/share/ollama/.ollama/models", state: "Unreadable" }], enabled: true, automatic: true, state: "Unreadable" }
     const html = manager([ollama])
-    expect(html).toMatch(/Can’t read · \/usr\/share\/ollama\/.ollama\/models<\/span><span[^>]*>Magnitude doesn’t have permission to read this folder\. A system Ollama service keeps its models in a folder that belongs to the ollama user: give your account read access to it, or set OLLAMA_MODELS to a folder you can read \(Magnitude also scans the default folders\)\.</)
+    if (PORTABLE_CLI_UI) {
+      expect(html).not.toContain("OLLAMA_MODELS")
+      expect(html).toContain("Portable mode only uses folders you add below")
+    } else {
+      expect(html).toMatch(/Can’t read · \/usr\/share\/ollama\/.ollama\/models<\/span><span[^>]*>Magnitude doesn’t have permission to read this folder\. A system Ollama service keeps its models in a folder that belongs to the ollama user: give your account read access to it, or set OLLAMA_MODELS to a folder you can read \(Magnitude also scans the default folders\)\.</)
+    }
     const folder = manager([{ kind: "Folder", paths: [{ path: "/srv/models", state: "Unreadable" }], enabled: true, automatic: false, state: "Unreadable" }])
     expect(folder).toContain("Give your account read access to it.")
     expect(folder).not.toContain("OLLAMA_MODELS")
   })
   it("explains a first folder before any exist", () => {
-    expect(manager(locations.slice(0, 1))).toContain("Add a folder of GGUF files no other app manages")
+    expect(manager(locations.slice(0, 1))).toContain(PORTABLE_CLI_UI
+      ? "Add a local folder of GGUF files"
+      : "Add a folder of GGUF files no other app manages")
     expect(manager(locations.slice(0, 1))).not.toContain("<details")
   })
   it("words folder and reference failures without service text", () => {

@@ -20,9 +20,9 @@ use magnitude_executor::ExecutionPath;
 use magnitude_executor::platform::ReleaseRate;
 use magnitude_service_contracts::InventoryError;
 use magnitude_service_contracts::models::{
-    InstalledModelPackages as _, ModelBundleInput, ModelPackageId, ModelPackageOperand,
-    ModelServingConfiguration, ResolvedServableModelBundle, ServableModelBundle,
-    SpeculativeDraftSource, SpeculativeDraftSourceInput,
+    ChatTemplateChoice, InstalledModelPackages as _, ModelBundleInput, ModelPackageId,
+    ModelPackageOperand, ModelServingConfiguration, ResolvedServableModelBundle,
+    ServableModelBundle, SpeculativeDraftSource, SpeculativeDraftSourceInput,
 };
 use magnitude_service_models::{
     ManagedModelStore, ServableModelBundleKey, servable_model_bundle_key_for_bundle,
@@ -134,9 +134,11 @@ impl ResolvedConfigurations {
             let material = self.models.resolve_bundle(input).await?;
             let paths = engine_material(&material)?;
             let context_tokens = configuration.profile.context_length;
+            let chat_template = configuration.chat_template.clone();
             let key = ResolutionKey {
                 bundle: servable_model_bundle_key_for_bundle(&configuration.bundle),
                 context_tokens,
+                chat_template: chat_template.clone(),
                 files: paths
                     .target_shards
                     .iter()
@@ -147,7 +149,9 @@ impl ResolvedConfigurations {
             };
             let configuration = self
                 .cache
-                .resolve(key, || self.resolve_material(paths, package_ids, context_tokens))
+                .resolve(key, || {
+                    self.resolve_material(paths, package_ids, context_tokens, chat_template)
+                })
                 .await?;
             Ok(HeldConfiguration { configuration, _material: material })
         })
@@ -158,6 +162,7 @@ impl ResolvedConfigurations {
         paths: ModelPackagePaths,
         package_ids: Vec<ModelPackageId>,
         context_tokens: u32,
+        chat_template: ChatTemplateChoice,
     ) -> Result<Arc<ResolvedConfiguration>, InventoryError> {
         let device_selection = self.serving.device_selection();
         let configuration = engine_configuration(
@@ -168,15 +173,38 @@ impl ResolvedConfigurations {
             self.bounds,
             context_tokens,
         );
-        let resolved = magnitude_service_utils::blocking::run(move || configuration.resolve())
+        let (host, manifest) = magnitude_service_utils::blocking::run(move || {
+            let resolved = configuration.resolve()?;
+            let host = match chat_template {
+                ChatTemplateChoice::Model => resolved.host,
+                ChatTemplateChoice::Off => {
+                    Arc::new((*resolved.host).clone().with_chat_template_disabled())
+                }
+                ChatTemplateChoice::Path { path } => {
+                    let source = std::fs::read_to_string(&path).map_err(|error| {
+                        ResolveError::InvalidConfiguration {
+                            reason: format!(
+                                "could not read chat template {}: {error}",
+                                path.display()
+                            ),
+                        }
+                    })?;
+                    Arc::new(
+                        (*resolved.host)
+                            .clone()
+                            .with_chat_template_source(source)?,
+                    )
+                }
+            };
+            Ok::<_, ResolveError>((host, resolved.manifest))
+        })
             .await
             .map_err(resolve_failure)?;
-        let manifest = resolved
-            .manifest
+        let manifest = manifest
             .with_device_selection(device_selection)
             .with_memory_limits(self.memory_limits.clone());
         Ok(Arc::new(ResolvedConfiguration {
-            host: resolved.host,
+            host,
             manifest,
             package_ids,
         }))
@@ -286,6 +314,7 @@ pub fn resolve_failure(error: ResolveError) -> InventoryError {
 struct ResolutionKey {
     bundle: ServableModelBundleKey,
     context_tokens: u32,
+    chat_template: ChatTemplateChoice,
     files: Vec<PathBuf>,
 }
 

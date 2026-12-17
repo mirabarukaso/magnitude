@@ -130,6 +130,14 @@ export const modelStoreInsideInstallationWarning = (
       )
     : Option.none()
 
+/** `MAGNITUDE_MODELS_DIR` wins over config.json `modelsDirectory` when set. */
+export const modelStoreOverrideFromEnvironment = (
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): Option.Option<string> => {
+  const value = environment.MAGNITUDE_MODELS_DIR?.trim()
+  return value && value.length > 0 ? Option.some(value) : Option.none()
+}
+
 /**
  * Pure selection of the store path. A configured value must be absolute; anything else falls
  * back to the default with a warning so a bad edit never prevents the service from starting.
