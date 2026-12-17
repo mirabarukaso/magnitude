@@ -16,7 +16,8 @@
 use super::{AssessmentFit, AssessmentFitVerdict, AssessmentMemoryCharge, ExecutionPlanDraft, PlannedDevice, StoreDemands};
 use crate::assessment::DomainFit;
 use crate::memory::headroom::{
-    discrete_host_aperture, discrete_host_aperture_static, StoreHeadroomInput, StoreReservePolicy,
+    discrete_host_aperture, discrete_host_aperture_static, static_os_ram_usable,
+    StoreHeadroomInput, StoreReservePolicy,
 };
 use crate::memory::ledger::{DeviceLedgers, DeviceReading};
 use crate::platform::{DomainRole, Fit, FitMode, SelectedDevice, is_unified_host};
@@ -116,6 +117,14 @@ pub struct MemoryBudget {
     /// process, allowing [`Self::own_host_credit`] to overlap with
     /// `HostProcessBytes::programs`.
     programs_prepared: bool,
+    /// Whether `place_whole_streamable` may fall back to startup-only resident
+    /// admission when live headroom sits below structural capacity: true only
+    /// on OS-reclaimable unified RAM (macOS Metal `WiredUnified` and CPU-only
+    /// `Host`), false on discrete GPUs (`host.is_some()`) and driver-grant-capped
+    /// unwired unified APUs (Linux `amdgpu` TTM / Windows WDDM `UnwiredUnified`),
+    /// where admitting non-elastic `WholeForm::Resident` above live headroom
+    /// exhausts kernel TTM/WDDM pages rather than reclaiming OS page cache (#612).
+    allows_startup_fallback: bool,
     /// Maximum size of a single device allocation (`executor.limits().max_allocation`).
     /// Every single allocation (workspace arena, prefill arena, weight tensor,
     /// state slab, graph slot buffer, upload staging) must fit within this ceiling.
@@ -240,6 +249,7 @@ impl MemoryBudget {
         } else {
             None
         };
+        let allows_startup_fallback = host.is_none() && !at.device.is_unwired_unified_host();
         let max_allocation_bytes = executor.limits().max_allocation.bytes();
         Self {
             device,
@@ -249,6 +259,7 @@ impl MemoryBudget {
             bank_device_available,
             own_host_credit: 0,
             programs_prepared: false,
+            allows_startup_fallback,
             max_allocation_bytes,
         }
     }
@@ -274,6 +285,7 @@ impl MemoryBudget {
             bank_device_available: None,
             own_host_credit: 0,
             programs_prepared: false,
+            allows_startup_fallback: host.is_none(),
             max_allocation_bytes: device,
         }
     }
@@ -368,6 +380,12 @@ impl MemoryBudget {
                 .min(credited.device.capacity);
         }
         credited
+    }
+
+    /// Whether `place_whole_streamable` may admit `WholeForm::Resident` via
+    /// startup-only fallback when live headroom sits below structural capacity.
+    pub fn allows_startup_fallback(&self) -> bool {
+        self.allows_startup_fallback
     }
 
     /// Structural capacity of the device allocation store.
@@ -665,14 +683,27 @@ impl MemoryBudget {
         };
         let unified_host_ram = if device_policy.is_wired_unified() {
             let host_fit = host_fit_opt.expect("invariant violated: wired unified has host_fit");
-            let host_available = match mode {
-                FitMode::Stable => host_fit.capacity_bytes,
-                FitMode::Live => host_fit.headroom_bytes,
+            // Reserve baseline OS working-set headroom in static sizing so
+            // Auto (`user_cap = None`) never budgets `device + host` up to
+            // 100% of physical RAM on macOS (#620), while preserving the
+            // `available == capacity` invariant for `MemoryBudget::stable`.
+            let stable_usable = static_os_ram_usable(
+                status.sample.host.total,
+                status.sample.host.user_reserve,
+                status.sample.host.user_cap,
+            )
+            .min(host_fit.capacity_bytes);
+            let (host_capacity, host_available) = match mode {
+                FitMode::Stable => (stable_usable, stable_usable),
+                FitMode::Live => (
+                    stable_usable.max(host_fit.headroom_bytes),
+                    host_fit.headroom_bytes,
+                ),
             };
             Some(StoreBudget {
                 store: Some(host_ram),
                 role: DomainRole::Allocation,
-                capacity: host_fit.capacity_bytes,
+                capacity: host_capacity,
                 available: host_available,
             })
         } else {
@@ -687,6 +718,7 @@ impl MemoryBudget {
         let bank_device_available = (device_headroom.elastic_bank_budget
             < device_headroom.resident_budget)
             .then_some(device_headroom.elastic_bank_budget.min(device_available));
+        let allows_startup_fallback = host.is_none() && !device_policy.is_unwired_unified();
         let max_allocation_bytes = device_headroom.max_allocation_bytes;
         Ok(Self {
             device,
@@ -696,6 +728,7 @@ impl MemoryBudget {
             bank_device_available,
             own_host_credit: 0,
             programs_prepared: false,
+            allows_startup_fallback,
             max_allocation_bytes,
         })
     }
@@ -1194,6 +1227,8 @@ pub struct MeshBudget {
     own_host_credit: u64,
     /// Whether `prepare_programs` has completed for this process (`P >= 1`).
     programs_prepared: bool,
+    /// Whether `place_whole_streamable` may use startup-only resident fallback.
+    allows_startup_fallback: bool,
     /// Per-rank maximum single device allocation bytes (`len == devices.len()`).
     pub max_allocation_bytes: Vec<u64>,
 }
@@ -1210,6 +1245,7 @@ impl MeshBudget {
             bank_device_available: vec![budget.bank_device_available],
             own_host_credit: budget.own_host_credit,
             programs_prepared: budget.programs_prepared,
+            allows_startup_fallback: budget.allows_startup_fallback,
             max_allocation_bytes: vec![budget.max_allocation_bytes],
         }
     }
@@ -1249,6 +1285,7 @@ impl MeshBudget {
             .max()
             .unwrap_or(0);
         let programs_prepared = budgets.iter().any(|b| b.programs_prepared);
+        let allows_startup_fallback = budgets.len() == 1 && budgets[0].allows_startup_fallback;
         Ok(Self {
             devices,
             host,
@@ -1257,6 +1294,7 @@ impl MeshBudget {
             bank_device_available,
             own_host_credit,
             programs_prepared,
+            allows_startup_fallback,
             max_allocation_bytes,
         })
     }
@@ -1292,6 +1330,7 @@ impl MeshBudget {
             bank_device_available,
             own_host_credit: 0,
             programs_prepared: false,
+            allows_startup_fallback: host.is_none(),
             max_allocation_bytes,
         })
     }
@@ -1355,6 +1394,7 @@ impl MeshBudget {
             bank_device_available: self.bank_device_available.get(rank).copied().flatten(),
             own_host_credit: self.own_host_credit,
             programs_prepared: self.programs_prepared,
+            allows_startup_fallback: self.allows_startup_fallback,
             max_allocation_bytes,
         })
     }
@@ -2525,5 +2565,162 @@ mod elastic_bank_budget_tests {
         assert_eq!(limited_r.total(), 20 * GIB);
         assert_eq!(limited_r.capacity(), 12 * GIB);
         assert_eq!(limited_r.supply().total(), 14 * GIB);
+    }
+
+    /// Regression for #620 (Symptom A): on wired unified Metal (`HostGrant::Wired`),
+    /// `MemoryBudget::stable` reserves baseline OS working-set headroom from
+    /// `unified_host_ram` when `user_cap = None` (Auto) instead of crediting 100% of
+    /// physical RAM, while preserving `available == capacity` (`!live_below_capacity()`)
+    /// and respecting explicit `user_cap` without double-reserving.
+    #[test]
+    fn wired_unified_stable_budget_reserves_os_working_set_headroom_and_clamps_user_cap() {
+        const GIB: u64 = 1 << 30;
+        let now = std::time::Instant::now();
+        let m4 = seismic::fixtures::recorded::m4_pro();
+        let exec = m4
+            .executors()
+            .iter()
+            .find(|e| e.backend() == BackendName::Metal)
+            .expect("M4 Pro Metal");
+        let make_status = |ram: u64, user_cap: Option<u64>| seismic::Status {
+            sample: seismic::Sample {
+                taken: std::time::SystemTime::UNIX_EPOCH,
+                host: seismic::HostSample {
+                    at: now,
+                    page_bytes: 16_384,
+                    total: ram,
+                    supply: seismic::Supply {
+                        free_beyond_target: i64::try_from(ram / 2).unwrap(),
+                        clean_cache: 0,
+                        cold_reclaimable: 0,
+                    },
+                    reclaim_band: 256 << 20,
+                    counted: seismic::Counted {
+                        at: now,
+                        lag: std::time::Duration::ZERO,
+                    },
+                    cold: seismic::ColdPages::default(),
+                    evicted_anon: 0,
+                    swap_used: 0,
+                    own_reclaimed: None,
+                    wired: Some(seismic::WiredFigures {
+                        limit: seismic::WiredLimit::OsDefault,
+                        wire_count: 0,
+                        at: now,
+                    }),
+                    harm: None,
+                    pressure: None,
+                    psi_stall_us: None,
+                    lag: seismic::Lag {
+                        release: std::time::Duration::ZERO,
+                        growth: std::time::Duration::ZERO,
+                    },
+                    user_reserve: 0,
+                    user_cap,
+                },
+                volumes: Vec::new(),
+                executors: vec![exec.id()],
+                grants: Vec::new(),
+                memory_limits: seismic::MemoryLimits::default(),
+            },
+            runtime: seismic::RuntimeStatus::default(),
+        };
+
+        for (ram_gb, expected_reserve_gb) in [(16u64, 2u64), (32, 4), (48, 6)] {
+            let ram = ram_gb * GIB;
+            let auto_budget = MemoryBudget::stable(&m4, exec, &make_status(ram, None)).unwrap();
+            let ram_budget = auto_budget.unified_host_ram.expect("wired unified host ram");
+            assert_eq!(ram_budget.available, (ram_gb - expected_reserve_gb) * GIB);
+            assert_eq!(ram_budget.capacity, ram_budget.available);
+            assert!(
+                !auto_budget.live_below_capacity(),
+                "FitMode::Stable must keep available == capacity"
+            );
+
+            let capped =
+                MemoryBudget::stable(&m4, exec, &make_status(ram, Some(8 * GIB))).unwrap();
+            let capped_ram = capped.unified_host_ram.expect("wired unified host ram");
+            assert_eq!(capped_ram.available, 8 * GIB);
+            assert_eq!(capped_ram.capacity, 8 * GIB);
+            assert!(!capped.live_below_capacity());
+            assert!(
+                auto_budget.allows_startup_fallback(),
+                "macOS Metal WiredUnified permits startup fallback"
+            );
+        }
+    }
+
+    /// Regression for #612: unwired unified APUs (`UnwiredUnified` Linux amdgpu
+    /// TTM and Windows WDDM) must NEVER permit `place_whole_streamable` startup
+    /// fallback above live headroom, preventing non-elastic `WholeForm::Resident`
+    /// BOs from exhausting the kernel TTM ceiling instead of streaming cleanly.
+    #[test]
+    fn unwired_unified_apu_disables_startup_fallback() {
+        const GIB: u64 = 1 << 30;
+        let now = std::time::Instant::now();
+        let make_status = |topo: &seismic::DeviceTopology, exec: &seismic::Executor, ram: u64| {
+            let _ = topo;
+            seismic::Status {
+                sample: seismic::Sample {
+                    taken: std::time::SystemTime::UNIX_EPOCH,
+                    host: seismic::HostSample {
+                        at: now,
+                        page_bytes: 4096,
+                        total: ram,
+                        supply: seismic::Supply {
+                            free_beyond_target: i64::try_from(ram / 2).unwrap(),
+                            clean_cache: 0,
+                            cold_reclaimable: 0,
+                        },
+                        reclaim_band: 256 << 20,
+                        counted: seismic::Counted {
+                            at: now,
+                            lag: std::time::Duration::ZERO,
+                        },
+                        cold: seismic::ColdPages::default(),
+                        evicted_anon: 0,
+                        swap_used: 0,
+                        own_reclaimed: None,
+                        wired: None,
+                        harm: None,
+                        pressure: None,
+                        psi_stall_us: None,
+                        lag: seismic::Lag {
+                            release: std::time::Duration::ZERO,
+                            growth: std::time::Duration::ZERO,
+                        },
+                        user_reserve: 0,
+                        user_cap: None,
+                    },
+                    volumes: Vec::new(),
+                    executors: vec![exec.id()],
+                    grants: Vec::new(),
+                    memory_limits: seismic::MemoryLimits::default(),
+                },
+                runtime: seismic::RuntimeStatus::default(),
+            }
+        };
+
+        for (label, topo, ram) in [
+            ("strix_halo_linux", seismic::fixtures::recorded::strix_halo_linux(), 58 * GIB),
+            ("radeon_780m_windows", seismic::fixtures::recorded::radeon_780m_windows(), 32 * GIB),
+        ] {
+            let exec = topo
+                .executors()
+                .iter()
+                .find(|e| e.backend() == BackendName::Vulkan)
+                .unwrap_or_else(|| panic!("{label} Vulkan executor"));
+            let status = make_status(&topo, exec, ram);
+            let live = MemoryBudget::live_status(&topo, exec, &status).unwrap();
+            assert!(
+                !live.allows_startup_fallback(),
+                "{label} UnwiredUnified must disable startup fallback"
+            );
+            let mesh = MeshBudget::single(live);
+            assert!(
+                !mesh.primary().allows_startup_fallback(),
+                "{label} MeshBudget must preserve allows_startup_fallback=false"
+            );
+        }
     }
 }

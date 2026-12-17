@@ -2517,6 +2517,7 @@ fn preserve_typed_request_client_contract(document: &mut OpenApiDocument) {
         "ChatToolCallRequest",
         "ChatToolRequest",
         "CountTokensRequest",
+        "CustomTool",
         "FunctionDefinitionRequest",
         "FunctionNameRequest",
         "FunctionToolChoiceRequest",
@@ -2534,7 +2535,6 @@ fn preserve_typed_request_client_contract(document: &mut OpenApiDocument) {
         "ResponseReasoningInput",
         "ResponseText",
         "StreamOptions",
-        "Tool",
     ];
     let Some(components) = document.components.as_mut() else {
         return;

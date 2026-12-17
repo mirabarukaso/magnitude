@@ -368,8 +368,8 @@ const makeProcess = (
       host: "127.0.0.1",
       port: enginePort,
       startupTimeout: Duration.seconds(150),
-      gracefulShutdownTimeout: Duration.millis(500),
-      forceShutdownTimeout: Duration.millis(500),
+      gracefulShutdownTimeout: Duration.seconds(3),
+      forceShutdownTimeout: Duration.seconds(1),
       outputLimitBytes: 256 * 1024,
       logFile: Option.some(join(dataDir, "logs", "inference.log")),
       // Container installs and portable serve both need ICN stderr on the owner console

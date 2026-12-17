@@ -126,14 +126,15 @@ pub(crate) fn discrete_device_safe_occupancy(
 /// excludes other processes' allocations (`others`), so subtracting Linux TTM's
 /// `external_used`-amplified 3 GiB spill ramp double-counts WDDM's ~2.1 GB
 /// desktop haircut and caps a 16 GB desktop GPU at ~10.94 GiB. Keeping a
-/// bounded VidMm residency/page-table/submission margin of
-/// `(process_budget / 16).clamp(512 MiB, 1024 MiB).min(process_budget)` below
-/// `process_budget` is continuous and strictly monotone in
-/// `process_budget`, protects 8 GiB WDDM laptop GPUs with 512 MiB headroom,
-/// and lets 16–32 GiB WDDM desktop GPUs hold ~13.8–30 GiB without thrashing.
+/// bounded VidMm residency/page-table/module-code margin of
+/// `(1024 MiB).min(process_budget / 4)` below `process_budget` is continuous
+/// and strictly monotone in `process_budget`, keeps 1 GiB of local VidMm
+/// headroom on 6–32 GiB WDDM GPUs (preventing WDDM VidMm from paging out CUDA
+/// module code/lookup tables during streamed-MoE `StateStore` growth on 8 GiB
+/// cards), and scales down proportionally on <=4 GiB adapters.
 pub(crate) fn wddm_local_cache_reserve(process_budget: u64) -> u64 {
     const MIB: u64 = 1 << 20;
-    (process_budget / 16).clamp(512 * MIB, 1024 * MIB).min(process_budget)
+    (1024 * MIB).min(process_budget / 4)
 }
 
 /// Single-owner elastic VRAM cache reserve policy for discrete device stores
@@ -280,6 +281,26 @@ pub(crate) fn unwired_uma_fallback_reserve(total: u64) -> u64 {
 pub(crate) fn unwired_uma_os_reserve(os_ram: u64) -> u64 {
     const GIB: u64 = 1 << 30;
     (os_ram / 8).clamp(2 * GIB, 8 * GIB).min(os_ram / 4)
+}
+
+/// Static usable ceiling of OS-managed host RAM (`os_ram`) after preserving
+/// baseline OS working-set headroom ([`unwired_uma_os_reserve`]), avoiding
+/// double-reserving when `host_user_reserve > 0` and clamping by `user_cap`.
+///
+/// Shared by unwired UMA (`UnwiredUnified`) and macOS wired unified Metal
+/// (`WiredUnified` `unified_host_ram`) under `FitMode::Stable` so static
+/// assessment never budgets combined `device + host` footprint into RAM the OS
+/// itself requires (#620).
+pub(crate) fn static_os_ram_usable(
+    os_ram: u64,
+    host_user_reserve: u64,
+    user_cap: Option<u64>,
+) -> u64 {
+    let raw_os_ram = os_ram.saturating_add(host_user_reserve);
+    let remaining_os_reserve =
+        unwired_uma_os_reserve(raw_os_ram).saturating_sub(host_user_reserve);
+    let os_usable = os_ram.saturating_sub(remaining_os_reserve);
+    user_cap.map_or(os_usable, |cap| os_usable.min(cap))
 }
 
 /// Driver/compaction headroom reserved below `budget()` on unified GPU host
@@ -810,10 +831,7 @@ impl StoreReservePolicy {
                 }
             }
             StoreReserveKind::UnwiredUnified { .. } => {
-                let raw_os_ram = os_ram.saturating_add(host_user_reserve);
-                let remaining_os_reserve =
-                    unwired_uma_os_reserve(raw_os_ram).saturating_sub(host_user_reserve);
-                let os_usable = os_ram.saturating_sub(remaining_os_reserve);
+                let os_usable = static_os_ram_usable(os_ram, host_user_reserve, None);
                 let host_ceiling = dedicated.saturating_add(os_usable);
                 stable_bytes.min(host_ceiling)
             }

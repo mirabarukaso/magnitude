@@ -32,7 +32,7 @@ mod features;
 pub(crate) mod head;
 mod reader;
 mod serving_heap;
-pub use serving_heap::{DrafterYieldSignal, Followed, FrontRegime, StreamedVerifyPrior, TwoRowPricing, Yielded};
+pub use serving_heap::{DrafterYieldSignal, Followed, FrontRegime, PrefixValuation, StreamedVerifyPrior, TwoRowPricing, Yielded};
 pub(crate) mod in_flight;
 mod input;
 mod ownership;
@@ -831,6 +831,7 @@ pub(super) enum ParkPolicy {
 /// Owner-registered synchronous prefix evictor callback invoked by
 /// `PrefixReclaimer` during admission and idle relief.
 type PrefixEvictor = Rc<dyn Fn() -> bool>;
+type PrefixValuer = Rc<dyn Fn() -> Option<PrefixValuation>>;
 
 #[allow(clippy::too_many_arguments)]
 fn reclaim_idle_optional<F: ProgramFamily, T: Clone>(
@@ -1249,6 +1250,10 @@ pub struct ExecutorDomain<F: ProgramFamily = NativeFamily> {
     /// during admission and idle relief (returns `true` if one unpinned prefix
     /// entry was evicted and its checkpoint dropped).
     prefix_evictor: Rc<RefCell<Option<PrefixEvictor>>>,
+    /// Owner-registered synchronous prefix valuer queried after each eviction
+    /// inside `make_prefix_reclaimer` so `ReliefBoundary::BankIdle` reclaim
+    /// stops immediately once remaining retained prefixes outvalue `Bank`.
+    prefix_valuer: Rc<RefCell<Option<PrefixValuer>>>,
     /// When the last target selection was read to the host.
     selection_read: Option<Instant>,
     target_timing: Option<TargetHostTiming>,
@@ -1362,6 +1367,7 @@ impl<F: ProgramFamily> Drop for ExecutorDomain<F> {
         self.vision_component.revoke_reclaimers();
         self.state_slabs.revoke_reclaimers();
         self.prefix_evictor.borrow_mut().take();
+        self.prefix_valuer.borrow_mut().take();
         self.teardown = crate::memory::ledger::OpenChange::begin(self.resources.ledgers().changes());
         match self.conclude_chain() {
             Ok(()) => {}
@@ -1511,7 +1517,26 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         bank: &dyn ElasticBank,
         read: impl FnOnce(&[(&crate::experts::derived::HoldingTarget<'_>, u64)]) -> R,
     ) -> Result<R, DomainError> {
-        let holdings = bank.targets()?;
+        let mut holdings = bank.targets()?;
+        let pending_idle_class = if self.wants_idle_class_gap.get() {
+            let dev_est = self.resources.ledgers().of(crate::planning::BankTier::Bank).estimate();
+            if dev_est.graph_slots_yield_to_bank() {
+                self.idle_class
+                    .bytes()
+                    .min(dev_est.cache_of(crate::memory::ledger::CacheKind::GraphSlots))
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        attach_bank_physical_headroom(
+            self.resources.ledgers(),
+            bank,
+            self.domain.device().device_local_headroom(),
+            pending_idle_class,
+            &mut holdings,
+        );
         let reserve = self.head_component.parked_bytes();
         Ok(read(&crate::experts::derived::derive_with_device_reserve(
             self.resources.ledgers(),
@@ -1529,6 +1554,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         derived_targets_for(
             self.resources.ledgers(),
             bank,
+            self.domain.device().device_local_headroom(),
             self.head_component.parked_bytes(),
         )
     }
@@ -1942,14 +1968,45 @@ struct StoreAnswer<'d> {
     owed: crate::memory::ledger::Owed,
 }
 
+/// Attach single-owner live physical reserve headroom/excess onto the first
+/// `BankTier::Bank` holding in `holdings` (excluding any `pending_idle_class`
+/// already waiting for a quiet gap to detach).
+fn attach_bank_physical_headroom(
+    ledgers: &crate::memory::ledger::DeviceLedgers,
+    bank: &dyn ElasticBank,
+    live_device_local: Option<seismic::DeviceLocalHeadroom>,
+    pending_idle_class: u64,
+    holdings: &mut [crate::experts::derived::HoldingTarget<'_>],
+) {
+    let bank_est = ledgers.of(crate::planning::BankTier::Bank).estimate();
+    let Some(mut room) = crate::experts::derived::bank_physical_headroom(
+        &bank_est,
+        bank.records_releasing(crate::planning::BankTier::Bank),
+        live_device_local,
+    ) else {
+        return;
+    };
+    if pending_idle_class > 0 {
+        room.excess = room.excess.saturating_sub(pending_idle_class);
+    }
+    if let Some(target) = holdings
+        .iter_mut()
+        .find(|target| target.tier == crate::planning::BankTier::Bank && target.device_headroom.is_none())
+    {
+        target.device_headroom = Some(room);
+    }
+}
+
 /// Each of `bank`'s holdings beside its derived target, as the bank follows
 /// it (`experts::derived::derive_with_device_reserve`).
 fn derived_targets_for(
     ledgers: &crate::memory::ledger::DeviceLedgers,
     bank: &dyn ElasticBank,
+    live_device_local: Option<seismic::DeviceLocalHeadroom>,
     device_growth_reserve: u64,
 ) -> Result<Vec<crate::experts::derived::DerivedTarget>, DomainError> {
-    let holdings = bank.targets()?;
+    let mut holdings = bank.targets()?;
+    attach_bank_physical_headroom(ledgers, bank, live_device_local, 0, &mut holdings);
     Ok(crate::experts::derived::derive_with_device_reserve(ledgers, &holdings, device_growth_reserve)
         .iter()
         .map(|(target, slots)| crate::experts::derived::DerivedTarget {
@@ -2148,7 +2205,7 @@ impl<'d> MemoryProbe<'d> {
         drop(self.answer(
             &std::collections::BTreeSet::new(),
             crate::memory::ledger::ReliefBoundary::InFlight,
-            || derived_targets_for(self.ledgers, bank, 0).unwrap_or_default(),
+            || derived_targets_for(self.ledgers, bank, None, 0).unwrap_or_default(),
         ));
         match before - bank_cache() {
             0 => None,
@@ -4357,6 +4414,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let wants_idle_class_gap = Rc::new(std::cell::Cell::new(false));
         let queue_pinned = Rc::new(std::cell::Cell::new(false));
         let prefix_evictor: Rc<RefCell<Option<PrefixEvictor>>> = Rc::new(RefCell::new(None));
+        let prefix_valuer: Rc<RefCell<Option<PrefixValuer>>> = Rc::new(RefCell::new(None));
         let target_store = Rc::clone(&target_state);
         let head_store = head_state.as_ref().map(|state| Rc::clone(state));
         let mut domain = Box::new(Self {
@@ -4381,6 +4439,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             queue: queue::Queue::Empty,
             queue_pinned,
             prefix_evictor,
+            prefix_valuer,
             selection_read: None,
             target_timing: None,
             trace_host_steps: std::env::var_os("MAGNITUDE_TRACE_HOST_STEP").is_some(),
@@ -4672,6 +4731,8 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             })
         };
 
+        let history_row_bytes_per_token = serving_heap::history_bytes_per_token(self.execution.resources());
+        let retained_entry_bytes = self.retained_entry_bytes();
         let make_prefix_reclaimer = |class: crate::memory::ledger::PoolClass| {
             let fam = Rc::downgrade(&self.family);
             let res = Rc::downgrade(&self.resources);
@@ -4680,6 +4741,8 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             let slabs = self.state_slabs.weak();
             let pinned = Rc::downgrade(&self.queue_pinned);
             let evictor = Rc::downgrade(&self.prefix_evictor);
+            let valuer = Rc::downgrade(&self.prefix_valuer);
+            let srv = Rc::downgrade(&self.served);
             crate::memory::ledger::LocalReclaimer::new(move |need, boundary| {
                 if boundary == crate::memory::ledger::ReliefBoundary::InFlight {
                     return Ok(crate::memory::ledger::ReclaimOutcome::Pending);
@@ -4704,9 +4767,15 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     return Ok(crate::memory::ledger::ReclaimOutcome::AtFloor);
                 }
                 let head = head.as_ref().and_then(std::rc::Weak::upgrade);
+                let valuer_fn = valuer.upgrade().and_then(|v| v.borrow().clone());
+                let srv_rc = srv.upgrade();
+                let bank_gated = boundary == crate::memory::ledger::ReliefBoundary::BankIdle;
                 let mut total_returned = 0u64;
                 let mut any_releasing = false;
                 while total_returned < need {
+                    if bank_gated && !res.ledgers().device().pool_prefix_yields_to_bank(class) {
+                        break;
+                    }
                     if !(evict_one)() {
                         break;
                     }
@@ -4721,6 +4790,18 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     )?;
                     total_returned = total_returned.saturating_add(returned);
                     any_releasing |= releasing;
+                    if let Some(ref valuer_fn) = valuer_fn {
+                        let seconds_per_token = srv_rc
+                            .as_ref()
+                            .and_then(|s| s.borrow().effective_prefill_seconds_per_token());
+                        serving_heap::apply_prefix_valuation(
+                            &slabs.borrow(),
+                            (valuer_fn)(),
+                            seconds_per_token,
+                            history_row_bytes_per_token,
+                            retained_entry_bytes,
+                        );
+                    }
                 }
                 if total_returned > 0 {
                     Ok(crate::memory::ledger::ReclaimOutcome::Reclaimed(total_returned))
@@ -4757,6 +4838,14 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     /// relief to evict one lowest-value unpinned prefix entry at a time.
     pub fn register_prefix_evictor(&self, evictor: Rc<dyn Fn() -> bool>) {
         *self.prefix_evictor.borrow_mut() = Some(evictor);
+    }
+
+    /// Register the scheduler's live prefix-valuation callback, invoked after
+    /// each eviction inside `make_prefix_reclaimer` so `ReliefBoundary::BankIdle`
+    /// reclaim re-values remaining entries immediately and stops as soon as
+    /// remaining retained prefixes outvalue `CacheKind::Bank`.
+    pub fn register_prefix_valuer(&self, valuer: Rc<dyn Fn() -> Option<PrefixValuation>>) {
+        *self.prefix_valuer.borrow_mut() = Some(valuer);
     }
 
     #[cfg(test)]

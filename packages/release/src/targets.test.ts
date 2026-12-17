@@ -7,6 +7,8 @@ import {
   cliOnlyPayloadPaths,
   hostById,
   icnBaseArchive,
+  MACOS_DEPLOYMENT_TARGET,
+  releaseBuildEnvironment,
   releaseHosts,
   windowsDesktopInstaller,
 } from "./targets"
@@ -49,5 +51,19 @@ describe("release targets", () => {
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).toContain("magnitude-launcher.exe")
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).not.toContain("update-configuration.json")
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).not.toContain("update-trust.json")
+  })
+
+  it("sets MSVC mutex ABI compatibility in releaseBuildEnvironment for Windows hosts", () => {
+    expect(releaseBuildEnvironment(hostById("windows-x64-msvc"))).toEqual({
+      CL: "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR",
+    })
+    expect(releaseBuildEnvironment(hostById("windows-arm64-msvc"))).toEqual({
+      CL: "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR",
+    })
+    expect(releaseBuildEnvironment(hostById("darwin-arm64"))).toEqual({
+      MACOSX_DEPLOYMENT_TARGET: MACOS_DEPLOYMENT_TARGET,
+      CMAKE_OSX_DEPLOYMENT_TARGET: MACOS_DEPLOYMENT_TARGET,
+    })
+    expect(releaseBuildEnvironment(hostById("linux-x64-gnu"))).toEqual({})
   })
 })

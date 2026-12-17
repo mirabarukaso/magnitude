@@ -224,9 +224,9 @@ describe("inference command surface", () => {
       "memory show": { arguments: [], options: [] },
       "memory set": { arguments: [], options: ["--ram-max", "--ram-reserve", "--vram-max", "--vram-reserve", "--device"] },
       "memory reset": { arguments: [], options: [] },
-      "models list": { arguments: [], options: ["--all"] },
+      "models list": { arguments: [], options: ["--all", "--hidden", "--sort"] },
       "models recommend": { arguments: [], options: ["--country", "--limit"] },
-      "models search": { arguments: ["<query>"], options: ["--limit", "--more"] },
+      "models search": { arguments: ["<query>"], options: ["--limit", "--more", "--sort", "--fits", "--min-speed"] },
       "models show": { arguments: ["<model>"], options: [] },
       "models pull": { arguments: ["<model>"], options: ["--drafter", "--context", "--force", "--only"] },
       "models cancel": { arguments: ["<model-id>"], options: [] },
@@ -892,6 +892,21 @@ describe("models list and show", () => {
     expect(output).toMatch(/DeepSeek V4 Flash\s+Ollama\s+No kernels for the deepseek4 architecture/)
     expect(output).toContain("Unhide a model: magnitude models unhide <model-id>")
     expect(output).not.toContain("List them")
+  })
+
+  it("lists hidden models under --hidden without listing unsupported models", () => {
+    const hiddenDownloaded = makeAddedModel()
+    const output = renderModelsList(statusView({
+      models: [makeFoundModel()],
+      unsupported: [makeUnsupportedLocalModel()],
+      hidden: [hiddenDownloaded],
+      showHidden: true,
+    }))
+    expect(output).toMatch(new RegExp(`Hidden\\s+${hiddenDownloaded.modelId}`))
+    expect(output).not.toContain("Can't run in Magnitude")
+    expect(output).toContain("1 other model on this computer can't run in Magnitude.")
+    expect(output).not.toContain("1 hidden model.")
+    expect(output).toContain("Unhide a model: magnitude models unhide <model-id>")
   })
 
   it("lists a hidden catalog model found in an external location under --all", () => {
@@ -1774,6 +1789,78 @@ describe("hardware output", () => {
     )
     expect(resetRes.stderr).toBe("")
     expect(JSON.parse(resetRes.stdout).mode).toBe("automatic")
+  })
+
+  it("renders EFFECTIVE as 24 GB (not 120 GB) when --ram-max 24GiB is set on a 126 GB split-unified machine (#630)", async () => {
+    const GiB = 1024 ** 3
+    const system = LocalInferenceMemoryDomainIdSchema.make("system")
+    const gpuId = LocalInferenceDeviceIdSchema.make("cuda:0")
+    const accelId = LocalInferenceAcceleratorIdSchema.make("uuid:n1x")
+    const osRam = Math.round(30.5 * GiB)
+    const dedicated = 96 * GiB
+    const totalUnified = osRam + dedicated
+    const cap24 = 24 * GiB
+
+    const n1xHw = (): LocalInferenceHardware => ({
+      platform: "Windows",
+      architecture: "Arm64",
+      productName: Option.some("ASUS ProArt P16"),
+      identity: { _tag: "Unavailable", formFactor: "Portable" },
+      processor: Option.some("ARMv9"),
+      chipCores: 20,
+      logicalCpus: 20,
+      cpuPoolCores: 16,
+      totalSystemMemoryBytes: totalUnified,
+      accelerators: [{
+        acceleratorId: accelId,
+        name: "NVIDIA RTX Spark N1X",
+        executors: [{ deviceId: gpuId, backend: "cuda", memoryDomainIds: [system] }],
+      }],
+      activeDeviceId: gpuId,
+      activeDeviceIds: [gpuId],
+      deviceSelectionMode: "automatic",
+      memoryDomains: [{
+        memoryDomainId: system,
+        kind: "UnifiedMemory",
+        totalBytes: totalUnified,
+        availableBytes: Option.some(116 * GiB),
+        allocationCapacityBytes: cap24,
+        configuredLimit: { maxBytes: cap24 },
+      }],
+      modelStorage: Option.none(),
+    })
+
+    const client = {
+      models: { getLocalEnvironment: vi.fn(() => Effect.sync(n1xHw)) },
+      configuration: {
+        getMemoryLimits: vi.fn(() => Effect.succeed({ host: { maxBytes: cap24 } })),
+        setMemoryLimits: vi.fn(),
+      },
+    } as unknown as CliModelsClient
+
+    const showRes = await capture(() =>
+      showMemoryLimits().pipe(
+        Effect.provideService(CliModelsConnection, { connect: Effect.succeed(client) }),
+      ),
+    )
+    expect(showRes.stderr).toBe("")
+    expect(showRes.stdout).toContain("Memory limits: Custom")
+    expect(showRes.stdout).toContain("Unified memory")
+    expect(showRes.stdout).not.toContain("120 GB")
+    const jsonRes = await capture(() =>
+      showMemoryLimits({ json: true }).pipe(
+        Effect.provideService(CliModelsConnection, { connect: Effect.succeed(client) }),
+      ),
+    )
+    const parsed = JSON.parse(jsonRes.stdout)
+    expect(parsed.pools[0]).toMatchObject({
+      pool: "Unified memory",
+      kind: "UnifiedMemory",
+      physicalBytes: totalUnified,
+      effectiveBytes: cap24,
+      maxBytes: cap24,
+      reserveBytes: null,
+    })
   })
 
   it("maps --device N to the same GPU order as devices list and devices set when raw GPU 2 is active (#588)", async () => {

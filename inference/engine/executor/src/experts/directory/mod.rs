@@ -2330,10 +2330,14 @@ impl Directory {
             .fold(false, |unmapped, (records, victims)| unmapped | records.refill_with(victims, at, immediate))
     }
 
-    /// Whether any host tier lacks a ready record beyond its cut-in pool for an
-    /// active `tier_copy_dma` prefill demand landing.
+    /// Whether any incomplete host tier (`lacked() > 0`) lacks a ready record
+    /// beyond its cut-in pool for an active `tier_copy_dma` prefill demand
+    /// landing. Complete tiers (`lacked() == 0`) can never land and may have
+    /// `POLICY_RESOLVED == 1` published, so they must never be evicted here.
     pub fn needs_scratch_dma_reclaim(&self) -> bool {
-        self.host.iter().any(|records| !records.has_ready_beyond_pool())
+        self.host
+            .iter()
+            .any(|records| records.lacked() > 0 && !records.has_ready_beyond_pool())
     }
 
     /// Immediately release all `Host::Graced` records across every host tier
@@ -4977,6 +4981,20 @@ impl Directory {
     /// holes.
     pub fn records(&self) -> Vec<usize> {
         self.bank.counts()
+    }
+
+    /// Number of present (non-`Absent`) bank records in `group` that are not
+    /// permanently quarantined (`Record::Quarantined` or
+    /// `is_quarantined(record)`): the upper bound on records `group` can
+    /// eventually evict once all transient pins, in-flight DMA/copies,
+    /// landings, and running steps drain.
+    pub fn eventually_evictable_bank_records(&self, group: usize, mut is_quarantined: impl FnMut(usize) -> bool) -> usize {
+        self.bank
+            .records(group)
+            .iter()
+            .enumerate()
+            .filter(|&(record, &content)| !matches!(content, Record::Absent | Record::Quarantined) && !is_quarantined(record))
+            .count()
     }
 
     /// The records group `group` evicts to hold `target` records

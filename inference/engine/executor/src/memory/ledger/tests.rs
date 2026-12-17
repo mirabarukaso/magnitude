@@ -795,7 +795,7 @@ fn a_claim_takes_cache_and_is_refused_only_past_the_budget() {
     // The free 4 GB lie in the guarantee: 10 GB of the bank's.
     assert!(snapshot.guarantee() >= 4 * GB, "others' rise holds the free room: {}", snapshot.guarantee());
     assert_eq!(snapshot.cache(), 10 * GB);
-    let short = Short { store: ledger.store(), required: 15 * GB, over: GB };
+    let short = Short::new(ledger.store(), 15 * GB, GB);
     assert_eq!(ledger.covers(None, 15 * GB), Err(short.clone()));
     assert!(matches!(held(&ledger, 15 * GB), Err(refused) if refused == short));
 }
@@ -1129,7 +1129,7 @@ fn a_loads_allocation_is_admitted_or_short_by_its_figures() {
     let claim = |demand| ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, CommittedKind::Load, demand));
     assert!(claim(demand).is_ok());
     let more = crate::memory::ClaimDemand { device: 5 * GB, ..demand };
-    assert_eq!(claim(more).err(), Some(Short { store, required: 5 * GB, over: GB }));
+    assert_eq!(claim(more).err(), Some(Short::new(store, 5 * GB, GB)));
 }
 
 /// A claim in a store never read is an invariant violation: a load's
@@ -1867,7 +1867,7 @@ fn the_m4_pros_recorded_sample_prices_the_wired_grant() {
     let past = 1;
     assert_eq!(
         ledger.change(|keeping| ledger.claim_at(&keeping.claims(), Some(held), CommittedKind::Load, past)).err(),
-        Some(Short { store: ledger.store(), required: past, over: 1 }),
+        Some(Short::new(ledger.store(), past, 1)),
         "one byte past it is refused"
     );
 }
@@ -6343,4 +6343,581 @@ fn strix_halo_win11_vgm_64gb_dedicated_exhaustion_preserves_others_and_stops_pha
         snapped_live, 0,
         "mid-growth WDDM budget snapback must immediately stop bank growth with 0 overshoot, got {snapped_live}"
     );
+}
+
+#[test]
+fn releasable_state_spare_and_prefix_unlocked_spare_conserve_state_pool_blocks() {
+    const MIB: u64 = 1 << 20;
+    let (_scope, ledger, pools) = host();
+    let start = Instant::now();
+    ledger.read(ledger.sampled(start), device(8 * GB, 8 * GB));
+
+    let bank = ledger
+        .cached_with(CacheKind::Bank, GB, Reclaim::Unbacked)
+        .expect("1 GiB bank fits");
+    bank.value(Value::per_byte(10.0, NonZeroU64::new(GB).unwrap()));
+    ledger.read(ledger.sampled(start + Duration::from_secs(1)), device(8 * GB, 7 * GB));
+
+    // Back 1 whole 1 GiB `HistoryState` pool block with backed `Spare` and `Prefix`
+    // reclaimers (matching production `StateSlabs`).
+    ledger
+        .change(|_| pools.state.take(&pools.state.change(), GB, Pageable))
+        .expect("1 GiB state block allocates");
+    let spare_reclaimer = LocalReclaimer::new(|_need, _boundary| Ok(ReclaimOutcome::AtFloor));
+    let prefix_reclaimer = LocalReclaimer::new(|_need, _boundary| Ok(ReclaimOutcome::AtFloor));
+
+    // 1. With 0 active requests and 0 Prefix, a 1 GiB backed `Spare` block is
+    //    immediately releasable via `releasable_spare()`.
+    let backed_spare_full = ledger
+        .cache(
+            CacheKind::Spare,
+            GB,
+            Reclaim::Backed(Arc::downgrade(&spare_reclaimer) as std::sync::Weak<dyn CacheReclaimer>),
+        )
+        .expect("backed 1 GiB spare fits");
+    let est_spare = ledger.estimate();
+    assert_eq!(est_spare.releasable_spare(), GB);
+    assert_eq!(est_spare.releasable_prefix(), 0);
+    assert_eq!(est_spare.prefix_unlocked_spare(), 0);
+    drop(backed_spare_full);
+
+    // 2. Split the 1 GiB block into 256 MiB backed `Prefix` + 768 MiB backed `Spare`
+    //    with 0 active requests: `Spare` alone cannot free the block (`releasable_spare == 0`),
+    //    `releasable_prefix == 256 MiB`, and evicting `Prefix` unlocks the remaining
+    //    `768 MiB` (`prefix_unlocked_spare == 768 MiB`), totaling exactly `1 GiB` with
+    //    zero double-counting.
+    let backed_prefix = ledger
+        .cache(
+            CacheKind::Prefix,
+            256 * MIB,
+            Reclaim::Backed(Arc::downgrade(&prefix_reclaimer) as std::sync::Weak<dyn CacheReclaimer>),
+        )
+        .expect("backed 256 MiB prefix fits");
+    backed_prefix.value(Value::per_byte(0.001, NonZeroU64::new(256 * MIB).unwrap()));
+    let backed_spare = ledger
+        .cache(
+            CacheKind::Spare,
+            768 * MIB,
+            Reclaim::Backed(Arc::downgrade(&spare_reclaimer) as std::sync::Weak<dyn CacheReclaimer>),
+        )
+        .expect("backed 768 MiB spare fits");
+    let est_both = ledger.estimate();
+    assert!(est_both.prefix_yields_to_bank());
+    assert_eq!(est_both.releasable_spare(), 0);
+    assert_eq!(est_both.releasable_prefix(), 256 * MIB);
+    assert_eq!(est_both.prefix_unlocked_spare(), 768 * MIB);
+    assert_eq!(est_both.yielding_cache(), GB);
+
+    ledger.change(|_| {
+        drop(backed_spare);
+        drop(backed_prefix);
+        drop(bank);
+    });
+}
+
+/// Regression for #620 (Symptom B):
+/// 1. Mandatory request-state reservation (`reserve` / `extend` via `reclaim_and_draw`)
+///    must NOT be blocked by transient `others` jitter (`guarantee`) or an elastic-cache
+///    `Boundary::cap`.
+/// 2. When a request-state reservation genuinely exceeds `min(capacity, user_cap)` even
+///    with all reclaimable valued cache freed, `Short::scope` reports
+///    `RefusalScope::Structural { available }` including reclaimable cache, and
+///    `CapacityError::from_short` marks `is_structural() == true`.
+/// 3. When a request-state reservation fits structurally under `min(capacity, user_cap)`
+///    but is pinched by live OS supply (`others`), `Short::scope` reports
+///    `RefusalScope::Live { available }` (`is_structural() == false`).
+#[test]
+fn issue_620_reserve_bypasses_guarantee_and_cap_and_classifies_structural_vs_live() {
+    let (_scope, ledger, _pool) = host();
+    let mut clock = Clock::new();
+    let page = page_rows();
+    let page_bytes = shape().state_bytes(page);
+
+    // 64 GB host with 8 GB user_cap (`structural_budget = 8 GB`):
+    let total = 64 * GB;
+    let user_cap = 8 * GB;
+    let mut sample_at = |supply: u64, harm_machine: u64, cap_user: Option<u64>| {
+        let at = clock.next();
+        let r = Reading::host(&seismic::HostSample {
+            at,
+            page_bytes: 4096,
+            total,
+            supply: seismic::Supply {
+                free_beyond_target: i64::try_from(supply).unwrap(),
+                clean_cache: 0,
+                cold_reclaimable: 0,
+            },
+            reclaim_band: 0,
+            counted: seismic::Counted { at, lag: Duration::ZERO },
+            cold: seismic::ColdPages { machine: 4 * GB, own: Some(0) },
+            evicted_anon: 0,
+            swap_used: 0,
+            own_reclaimed: None,
+            wired: None,
+            harm: Some(seismic::Harm { machine: harm_machine, own: 0 }),
+            pressure: None,
+            psi_stall_us: None,
+            lag: seismic::Lag { release: Duration::ZERO, growth: Duration::ZERO },
+            user_reserve: 0,
+            user_cap: cap_user,
+        });
+        ledger.read(ledger.sampled(at), r);
+    };
+
+    // Baseline: 20 GB free -> live_budget = min(20 GB, 8 GB) = 8 GB.
+    sample_at(20 * GB, 0, Some(user_cap));
+    let _weights = commit(&ledger, 5 * GB);
+    let request_slot = slot(&ledger, 1); // 1 page in RequestSlot
+    // Hold 2 GB of valued Bank cache -> held = 5 GB + 1 page + 2 GB (~7 GB).
+    let _bank = ledger.cached(CacheKind::Bank, 2 * GB).expect("bank cache fits");
+    // Establish a clean post-allocation shown reading so the next external drop
+    // is judged as a competing `others` rise (`guarantee > 0`).
+    sample_at(15 * GB, 0, Some(user_cap));
+
+    // 1. Trigger a transient `others` rise (`guarantee = 1.5 GB` > free room ~1 GB).
+    sample_at(13 * GB + 500_000_000, 0, Some(user_cap));
+    let est = ledger.estimate();
+    assert!(est.guarantee() >= GB, "transient others rise produced non-zero guarantee: {}", est.guarantee());
+    assert!(est.budget() == user_cap, "live budget is still 8 GB");
+
+    // Request needing 2 pages (~1 page past RequestSlot) fits inside free room (~1 GB)
+    // and MUST succeed despite `guarantee > free`.
+    let req_ok = ledger
+        .change(|keeping| ledger.reserve(&keeping.claims(), &request_slot, RequestId(1), 2 * page))
+        .expect("mandatory request state must not be refused by transient guarantee");
+    drop(req_ok);
+
+    // 2. Structural overflow: ask for 4 GB of state (exceeds 8 GB user_cap - 5 GB committed = 3 GB,
+    //    even if the 2 GB Bank cache were completely freed).
+    let structural_pages = (4 * GB).div_ceil(page_bytes);
+    let structural_err = match ledger.change(|keeping| {
+        ledger.reserve(&keeping.claims(), &request_slot, RequestId(2), structural_pages * page)
+    }) {
+        Ok(_) => panic!("4 GB state past 8 GB cap with 5 GB committed is structurally impossible"),
+        Err(err) => err,
+    };
+    let expected_structural_avail = user_cap - 5 * GB;
+    match structural_err.scope {
+        Some(super::RefusalScope::Structural { available }) => {
+            assert_eq!(
+                available, expected_structural_avail,
+                "structural available must include the 2 GB reclaimable Bank cache"
+            );
+        }
+        other => panic!("expected RefusalScope::Structural, got {other:?}"),
+    }
+    let cap_structural = crate::CapacityError::from_short(crate::ResourceKind::RequestState, &structural_err);
+    assert!(cap_structural.is_structural());
+    assert_eq!(cap_structural.available, expected_structural_avail);
+
+    // 3. Transient live OS pinch: live supply drops to 500 MB free (`in_use + supply = 5.5 GB < 8 GB user_cap`),
+    //    request asks for 1 GB (fits structurally inside 3 GB, fails live supply 5.5 - 5 = 0.5 GB).
+    drop(_bank);
+    sample_at(500_000_000, 0, Some(user_cap));
+    let live_pages = GB.div_ceil(page_bytes);
+    let live_err = match ledger.change(|keeping| {
+        ledger.reserve(&keeping.claims(), &request_slot, RequestId(3), live_pages * page)
+    }) {
+        Ok(_) => panic!("1 GB state fails when live supply only leaves 500 MB above 5 GB committed"),
+        Err(err) => err,
+    };
+    match live_err.scope {
+        Some(super::RefusalScope::Live { available }) => {
+            assert!(
+                available >= 490_000_000 && available <= 510_000_000,
+                "live available should reflect ~500 MB live room, got {available}"
+            );
+        }
+        other => panic!("expected RefusalScope::Live, got {other:?}"),
+    }
+    let cap_live = crate::CapacityError::from_short(crate::ResourceKind::RequestState, &live_err);
+    assert!(!cap_live.is_structural(), "transient live pinch must NOT be marked structural");
+}
+
+#[test]
+fn yielding_prefix_and_bank_idle_reclaim_gate_each_state_pool_independently() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MIB: u64 = 1 << 20;
+    let (_scope, ledger, _pools) = host();
+    let start = Instant::now();
+    ledger.read(ledger.sampled(start), device(8 * GB, 8 * GB));
+
+    let bank = ledger
+        .cached_with(CacheKind::Bank, 2 * GB, Reclaim::Unbacked)
+        .expect("bank fits");
+    bank.value(Value::per_byte(2.0, NonZeroU64::new(GB).unwrap()));
+    ledger.set_bank_marginal_values(None, Some(Value::per_byte(2.0, NonZeroU64::new(GB).unwrap())));
+
+    let history_calls = Arc::new(AtomicUsize::new(0));
+    let h_calls = Arc::clone(&history_calls);
+    let history_reclaimer = LocalReclaimer::new(move |_need, _boundary| {
+        h_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ReclaimOutcome::AtFloor)
+    });
+    let recurrent_calls = Arc::new(AtomicUsize::new(0));
+    let r_calls = Arc::clone(&recurrent_calls);
+    let recurrent_reclaimer = LocalReclaimer::new(move |_need, _boundary| {
+        r_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ReclaimOutcome::AtFloor)
+    });
+
+    // Hot HistoryState prefix (value = 10.0/GB > Bank 2.0/GB) beside a cheap
+    // RecurrentState prefix (value = 0.5/GB <= Bank 2.0/GB).
+    let history_prefix = ledger
+        .cache_in_pool(
+            CacheKind::Prefix,
+            PoolClass::HistoryState,
+            2 * GB,
+            Reclaim::Backed(Arc::downgrade(&history_reclaimer) as std::sync::Weak<dyn CacheReclaimer>),
+        )
+        .expect("history prefix fits");
+    history_prefix.value(Value::per_byte(20.0, NonZeroU64::new(2 * GB).unwrap()));
+
+    let recurrent_prefix = ledger
+        .cache_in_pool(
+            CacheKind::Prefix,
+            PoolClass::RecurrentState,
+            256 * MIB,
+            Reclaim::Backed(Arc::downgrade(&recurrent_reclaimer) as std::sync::Weak<dyn CacheReclaimer>),
+        )
+        .expect("recurrent prefix fits");
+    recurrent_prefix.value(Value::per_byte(0.125, NonZeroU64::new(256 * MIB).unwrap()));
+
+    let est = ledger.estimate();
+    assert_eq!(est.releasable_prefix(), 2 * GB + 256 * MIB);
+    assert_eq!(
+        est.yielding_cache(),
+        256 * MIB,
+        "yielding_cache must include ONLY the yielding RecurrentState pool, never hot HistoryState"
+    );
+    assert!(!ledger.pool_prefix_yields_to_bank(PoolClass::HistoryState));
+    assert!(ledger.pool_prefix_yields_to_bank(PoolClass::RecurrentState));
+
+    // BankIdle reclaim must touch ONLY RecurrentState and NEVER invoke HistoryState's reclaimer.
+    let _ = ledger.reclaim_kinds(2 * GB, ReliefBoundary::BankIdle, |ck| ck == CacheKind::Prefix);
+    assert_eq!(
+        history_calls.load(Ordering::SeqCst),
+        0,
+        "BankIdle reclaim must never invoke HistoryState reclaimer when HistoryState outvalues Bank"
+    );
+    assert!(
+        recurrent_calls.load(Ordering::SeqCst) > 0,
+        "BankIdle reclaim may still invoke yielding RecurrentState reclaimer"
+    );
+
+    // Unconditional Idle reclaim (e.g. mandatory committed request admission)
+    // still reaches HistoryState cleanly.
+    let _ = ledger.reclaim_kinds(2 * GB, ReliefBoundary::Idle, |ck| ck == CacheKind::Prefix);
+    assert!(
+        history_calls.load(Ordering::SeqCst) > 0,
+        "unconditional Idle reclaim must still reach HistoryState"
+    );
+
+    drop(recurrent_prefix);
+    drop(history_prefix);
+    drop(bank);
+}
+
+/// Issue #413 Bug #2: committed admissions (`reserve_pool_alloc`, `admit_units`,
+/// `claim_at(None, ...)`) on a store with `bank_hold_ceiling() < budget()`
+/// (such as Windows WDDM `WddmLocal` 1 GiB VidMm reserve) must proactively
+/// reclaim backed elastic cache so `live_left` never drops below `wddm_reserve`,
+/// while still admitting mandatory committed work inside `budget()` once all
+/// backed cache is at floor. Also verifies `AdmitBudget::Bank` never uses
+/// `own_spare` (`bank_spare`) to bypass `bank_budget()` while over ceiling.
+#[test]
+fn issue_413_bug2_committed_admission_preserves_wddm_reserve_and_bank_spare_cannot_bypass() {
+    use std::sync::Mutex;
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    const TOTAL: u64 = 16 * GIB;
+    const OTHERS: u64 = 2 * GIB;
+    const BUDGET: u64 = TOTAL - OTHERS; // 14 GiB
+    const WDDM_RESERVE: u64 = 1024 * MIB; // 1 GiB
+    const BANK_BUDGET: u64 = BUDGET - WDDM_RESERVE; // 13 GiB
+    const STATE_BLOCK: u64 = 256 * MIB;
+    const BANK_BLOCK: u64 = 64 * MIB;
+
+    let scope = Ledgers::new();
+    let sample0 = Sample::scripted(scope.changes(), host_sample(64 * GIB, 32 * GIB));
+    let (ledgers, _) = DeviceLedgers::discrete_in(&scope, shape()).read_granted(
+        &sample0,
+        DeviceGrant::Own {
+            capacity: TOTAL,
+            free: BUDGET,
+            cache_reserve: WDDM_RESERVE,
+            reserve_policy: crate::memory::supply::DiscreteCacheReservePolicy::WddmLocal,
+        },
+    );
+    let ledger = ledgers.device().clone();
+    let t0 = Instant::now();
+    let read_wddm = |at: Instant| {
+        let alloc = ledger.estimate().allocated();
+        ledger.read(
+            ledger.sampled(at),
+            Reading::device(TOTAL, BUDGET.saturating_sub(alloc), NOW)
+                .with_reserve_policy(crate::memory::supply::DiscreteCacheReservePolicy::WddmLocal),
+        );
+    };
+    read_wddm(t0);
+    assert_eq!(ledger.estimate().budget(), BUDGET);
+    assert_eq!(ledger.estimate().bank_budget(), BANK_BUDGET);
+
+    let history_pool = ledger
+        .pool_block(PoolClass::HistoryState, NonZeroU64::new(STATE_BLOCK).unwrap())
+        .blocks;
+    let records_pool = ledger
+        .pool_block(PoolClass::PRIMARY_RECORDS, NonZeroU64::new(BANK_BLOCK).unwrap())
+        .blocks;
+
+    // 1. Committed baseline (4 GiB) + backed expert bank (8.5 GiB) + 448 MiB
+    //    records-pool `bank_spare` -> allocated = 12.9375 GiB (64 MiB below
+    //    `bank_budget = 13 GiB`, `live_left = 1088 MiB >= wddm_reserve`).
+    let base_committed = 4 * GIB;
+    let base_claim = ledger
+        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::Load, base_committed))
+        .expect("base committed fits");
+    ledger
+        .change(|_| base_claim.entry().take(&base_claim.entry().change(), base_committed, Pageable))
+        .expect("base committed allocated");
+
+    let initial_bank = 8 * GIB + 512 * MIB;
+    let bank_spare = 448 * MIB;
+    let bank_claim = ledger
+        .change(|keeping| ledger.backing(&keeping.claims(), PoolClass::PRIMARY_RECORDS, initial_bank))
+        .expect("bank fits");
+    ledger
+        .change(|_| records_pool.take(&records_pool.change(), initial_bank + bank_spare, Pageable))
+        .expect("records pool allocated");
+
+    let bank_slot: Arc<Mutex<Option<Cached>>> = Arc::new(Mutex::new(None));
+    let bank_held = Arc::new(std::sync::atomic::AtomicU64::new(initial_bank));
+    let bank_reclaimed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let bank_slot_for_reclaim = Arc::clone(&bank_slot);
+    let bank_held_for_reclaim = Arc::clone(&bank_held);
+    let bank_reclaimed_for_reclaim = Arc::clone(&bank_reclaimed);
+    let records_pool_for_reclaim = Arc::clone(&records_pool);
+    let bank_reclaimer: Arc<dyn CacheReclaimer> = LocalReclaimer::new(move |need, _boundary| {
+        let cur = bank_held_for_reclaim.load(Ordering::SeqCst);
+        if cur == 0 {
+            return Ok(ReclaimOutcome::AtFloor);
+        }
+        let drop_bytes = need.div_ceil(BANK_BLOCK).saturating_mul(BANK_BLOCK).min(cur);
+        if drop_bytes == 0 {
+            return Ok(ReclaimOutcome::AtFloor);
+        }
+        let next = cur - drop_bytes;
+        bank_held_for_reclaim.store(next, Ordering::SeqCst);
+        bank_reclaimed_for_reclaim.fetch_add(drop_bytes, Ordering::SeqCst);
+        if let Some(cached) = bank_slot_for_reclaim.lock().unwrap().as_mut() {
+            cached.shrink_to(next);
+        }
+        records_pool_for_reclaim.freed(&records_pool_for_reclaim.change(), drop_bytes, Pageable);
+        Ok(ReclaimOutcome::Reclaimed(drop_bytes))
+    });
+    let bank_cached = bank_claim.into_backed_cache(
+        CacheKind::Bank,
+        Reclaim::Backed(Arc::downgrade(&bank_reclaimer)),
+    );
+    *bank_slot.lock().unwrap() = Some(bank_cached);
+    read_wddm(t0 + Duration::from_secs(1));
+    assert_eq!(ledger.estimate().bank_spare(), bank_spare);
+    assert_eq!(ledger.estimate().bank_reserve_excess(), 0);
+
+    // 2. Request 3 allocates a new 256 MiB HistoryState physical block via
+    //    `reserve_pool_backing`: without proactive reserve protection, this would
+    //    fit inside `budget = 14 GiB` and push `live_left` 192 MiB below
+    //    `wddm_reserve = 1024 MiB`. With the fix, `reserve_pool_backing`
+    //    reclaims >= 192 MiB from `BankReclaimer` BEFORE the 256 MiB block
+    //    allocates so `live_left >= wddm_reserve` throughout!
+    let state_backing = ledger
+        .change(|keeping| ledger.reserve_pool_backing(&keeping.claims(), PoolClass::HistoryState, STATE_BLOCK))
+        .expect("reserve_pool_backing succeeds");
+    assert!(
+        bank_reclaimed.load(Ordering::SeqCst) >= 192 * MIB,
+        "reserve_pool_alloc must proactively reclaim backed bank cache before breaching wddm_reserve (reclaimed={})",
+        bank_reclaimed.load(Ordering::SeqCst)
+    );
+    ledger
+        .change(|_| history_pool.take(&history_pool.change(), STATE_BLOCK, Pageable))
+        .expect("state block allocated");
+    read_wddm(t0 + Duration::from_secs(2));
+    assert_eq!(
+        ledger.estimate().bank_reserve_excess(),
+        0,
+        "live_left ({}) must remain >= wddm_reserve ({WDDM_RESERVE}) after +256 MiB state block",
+        ledger.estimate().supply()
+    );
+    assert!(
+        ledger.estimate().supply() >= WDDM_RESERVE as i64,
+        "WDDM live_left ({}) must stay >= wddm_reserve ({WDDM_RESERVE})",
+        ledger.estimate().supply()
+    );
+
+    // 3. Request 5 16k prefill allocates 2 GiB `GroupClass` via `admit_units`:
+    //    must reclaim down to `bank_hold_ceiling()` (not stop at `budget()`!).
+    let unit = NonZeroU64::new(512 * MIB).unwrap();
+    let (group_claim, units) = ledger.change(|keeping| {
+        ledger.claim_units(&keeping.claims(), CommittedKind::GroupClass, unit, 4)
+    });
+    assert_eq!(units, 4, "GroupClass must still receive all 4 requested units (2 GiB)");
+    ledger
+        .change(|_| group_claim.entry().take(&group_claim.entry().change(), 4 * unit.get(), Pageable))
+        .expect("group class allocated");
+    read_wddm(t0 + Duration::from_secs(3));
+    assert_eq!(
+        ledger.estimate().bank_reserve_excess(),
+        0,
+        "admit_units must reclaim down to bank_hold_ceiling so live_left ({}) stays >= wddm_reserve ({WDDM_RESERVE})",
+        ledger.estimate().supply()
+    );
+
+    // 4. Verify `AdmitBudget::Bank` (`backing(Records, ...)`) MUST NOT bypass
+    //    `bank_budget()` via `own_spare` (`bank_spare`) when external pressure
+    //    pushes `physical_resident() > bank_budget()` (`live_left < wddm_reserve`).
+    let alloc_now = ledger.estimate().allocated();
+    let tightened_left = WDDM_RESERVE - 192 * MIB; // 832 MiB < 1024 MiB
+    ledger.read(
+        ledger.sampled(t0 + Duration::from_secs(4)),
+        Reading::device(TOTAL, tightened_left, NOW)
+            .with_reserve_policy(crate::memory::supply::DiscreteCacheReservePolicy::WddmLocal),
+    );
+    assert_eq!(ledger.estimate().bank_reserve_excess(), 192 * MIB);
+    assert!(ledger.estimate().bank_spare() >= BANK_BLOCK);
+    let grow_while_over = ledger.change(|keeping| {
+        ledger.backing(&keeping.claims(), PoolClass::PRIMARY_RECORDS, BANK_BLOCK)
+    });
+    assert!(
+        grow_while_over.is_err(),
+        "AdmitBudget::Bank must refuse growth via own_spare while live_left < wddm_reserve (alloc={alloc_now})"
+    );
+
+    // 5. Mandatory committed claim MUST still succeed inside `budget()` once
+    //    all backed cache has drained to floor (`AtFloor`), with zero false refusals.
+    let big_need = ledger.estimate().free() + bank_held.load(Ordering::SeqCst) - 64 * MIB;
+    let mandatory = ledger.change(|keeping| {
+        ledger.claim_at(&keeping.claims(), None, CommittedKind::Component, big_need)
+    });
+    assert!(
+        mandatory.is_ok(),
+        "mandatory committed admission inside budget() must still succeed once backed bank reaches floor"
+    );
+
+    drop(mandatory);
+    drop(group_claim);
+    drop(state_backing);
+    drop(bank_slot.lock().unwrap().take());
+    drop(base_claim);
+}
+
+/// Regression test (#413): multi-pool `bank_spare` allocated by
+/// `PoolClass::Records` during elastic bank growth must never push live
+/// physical residency past `bank_hold_ceiling()` (e.g. Linux CUDA 512 MiB
+/// `Fixed` reserve or Windows `WddmLocal` reserve), which would otherwise
+/// immediately trip `bank_reserve_excess()` and oscillate grow -> shrink.
+/// Mandatory `BankFloor` (before any `CacheKind::Bank` / `Table` exists)
+/// remains bounded only by full `budget()`.
+#[test]
+fn records_pool_elastic_block_allocation_respects_bank_hold_ceiling() {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    const TOTAL: u64 = 16 * GIB;
+    const RESERVE: u64 = 512 * MIB;
+    const BANK_CEILING: u64 = TOTAL - RESERVE;
+    const BLOCK: u64 = 64 * MIB;
+
+    let scope = Ledgers::new();
+    let sample0 = Sample::scripted(scope.changes(), host_sample(64 * GIB, 32 * GIB));
+    let (ledgers, _) = DeviceLedgers::discrete_in(&scope, shape()).read_granted(
+        &sample0,
+        DeviceGrant::Own {
+            capacity: TOTAL,
+            free: TOTAL,
+            cache_reserve: RESERVE,
+            reserve_policy: crate::memory::supply::DiscreteCacheReservePolicy::Fixed,
+        },
+    );
+    let ledger = ledgers.device().clone();
+    let t0 = Instant::now();
+    ledger.read(
+        ledger.sampled(t0),
+        Reading::device(TOTAL, TOTAL, NOW)
+            .with_cache_reserve(RESERVE)
+            .with_reserve_policy(crate::memory::supply::DiscreteCacheReservePolicy::Fixed),
+    );
+    assert_eq!(ledger.estimate().budget(), TOTAL);
+    assert_eq!(ledger.estimate().bank_hold_ceiling(), BANK_CEILING);
+
+    let records_pool = ledger
+        .pool_block(PoolClass::PRIMARY_RECORDS, NonZeroU64::new(BLOCK).unwrap())
+        .blocks;
+
+    // 1. Committed baseline + elastic bank cache + fragmented `bank_spare`
+    //    sitting 128 MiB below `bank_hold_ceiling` (640 MiB below `budget`).
+    let base_committed = 5 * GIB;
+    let base_claim = ledger
+        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::Load, base_committed))
+        .expect("base committed fits");
+    ledger
+        .change(|_| base_claim.entry().take(&base_claim.entry().change(), base_committed, Pageable))
+        .expect("base committed allocated");
+
+    let initial_bank = 10 * GIB;
+    let initial_spare = 384 * MIB; // 5 GiB + 10 GiB + 384 MiB = 15.375 GiB (128 MiB below 15.5 GiB ceiling)
+    let bank_claim = ledger
+        .change(|keeping| ledger.backing(&keeping.claims(), PoolClass::PRIMARY_RECORDS, initial_bank))
+        .expect("initial bank fits");
+    let bank_cached = bank_claim.into_backed_cache(CacheKind::Bank, Reclaim::Unbacked);
+    ledger
+        .change(|_| records_pool.take(&records_pool.change(), initial_bank + initial_spare, Pageable))
+        .expect("initial records blocks fit within bank_hold_ceiling");
+    assert_eq!(ledger.estimate().bank_reserve_excess(), 0);
+    assert_eq!(ledger.estimate().physical_resident(), BANK_CEILING - 128 * MIB);
+
+    // 2. Grow logical bank claim via `own_spare` (succeeds with external == 0),
+    //    then try to physically allocate 256 MiB of new pool blocks (fits in
+    //    `budget` with 640 MiB free, but would exceed `bank_hold_ceiling` by
+    //    128 MiB): MUST be refused with `available == 128 MiB` so physical
+    //    residency never crosses `bank_hold_ceiling`.
+    let extra_claim = ledger
+        .change(|keeping| ledger.backing(&keeping.claims(), PoolClass::PRIMARY_RECORDS, 128 * MIB))
+        .expect("logical backing fits via own_spare");
+    let extra_cached = extra_claim.into_backed_cache(CacheKind::Bank, Reclaim::Unbacked);
+    let over_err = ledger
+        .change(|_| records_pool.take(&records_pool.change(), 256 * MIB, Pageable))
+        .expect_err("elastic records pool block past bank_hold_ceiling must be refused");
+    assert_eq!(over_err.available, 128 * MIB);
+    assert_eq!(ledger.estimate().bank_reserve_excess(), 0);
+
+    // 3. A 128 MiB block that lands right at `bank_hold_ceiling` still succeeds.
+    ledger
+        .change(|_| records_pool.take(&records_pool.change(), 128 * MIB, Pageable))
+        .expect("records block landing at bank_hold_ceiling succeeds");
+    assert_eq!(ledger.estimate().physical_resident(), BANK_CEILING);
+    assert_eq!(ledger.estimate().bank_reserve_excess(), 0);
+
+    drop(extra_cached);
+    drop(bank_cached);
+    records_pool.freed(&records_pool.change(), initial_bank + initial_spare + 128 * MIB, Pageable);
+    drop(base_claim);
+
+    // 4. Mandatory `BankFloor` (no `CacheKind::Bank`/`Table` held) can still
+    //    allocate inside the last 512 MiB of full `budget()`.
+    let big_committed = TOTAL - 256 * MIB;
+    let big_claim = ledger
+        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::Load, big_committed))
+        .expect("big committed fits");
+    ledger
+        .change(|_| big_claim.entry().take(&big_claim.entry().change(), big_committed, Pageable))
+        .expect("big committed allocated");
+    let floor_claim = ledger
+        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::BankFloor, 128 * MIB))
+        .expect("mandatory bank floor fits inside budget");
+    ledger
+        .change(|_| records_pool.take(&records_pool.change(), 128 * MIB, Pageable))
+        .expect("mandatory bank floor pool allocation is not blocked by elastic reserve");
+    records_pool.freed(&records_pool.change(), 128 * MIB, Pageable);
+    drop(floor_claim);
+    drop(big_claim);
 }

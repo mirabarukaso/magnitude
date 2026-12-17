@@ -1565,6 +1565,11 @@ impl Scratch {
                 layers.push(min_layer - 1);
             }
         }
+        if let Some(&max_layer) = layers.iter().max() {
+            if max_layer + 1 < core.layers.len() {
+                layers.push(max_layer + 1);
+            }
+        }
         layers.sort_unstable();
         layers.dedup();
         let first = serving.group.first();
@@ -3228,9 +3233,24 @@ impl Scratch {
                 // unheld victim.
                 unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), d.address().as_ptr(), bytes as usize) };
             }
+            // Drain per-core x86 write-combining buffers (`Contract::Upload`)
+            // before publishing `dst` in `slot_maps` or opening a GPU gate on
+            // another core.
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             true
         };
-        let copy = tier.is_some().then_some(&mut copy_fn as &mut dyn FnMut(u32, u32) -> bool);
+        // On boundary-parked `Placer::Bank` (Vulkan unified memory), relocating
+        // via CPU memcpy into `Contract::Upload` and updating `slot_maps` with
+        // `map_covering` would expose CPU-written `dst` bytes to any still-live
+        // earlier step `< serving.group.first()` whose `DirectBatch::open`
+        // `HOST_WRITE -> COMPUTE_SHADER` barrier has already run. Only relocate
+        // when no earlier step remains live; otherwise unmap `src` cleanly from
+        // `serving.group.first()` onward so earlier steps keep reading `src`.
+        let boundary_earlier_live = shared.parks.kept()
+            && core.extents.placer == crate::planning::Placer::Bank
+            && shared.steps.live().start < serving.group.first();
+        let copy = (tier.is_some() && !boundary_earlier_live)
+            .then_some(&mut copy_fn as &mut dyn FnMut(u32, u32) -> bool);
         // Host-record leasing (including any host-record memcpy via `copy`) runs
         // completely outside `transport.registry` lock.
         let unmapped = core.directory.lease_host_records(
@@ -3270,6 +3290,13 @@ impl Scratch {
     fn leased(&self, core: &Core) -> bool {
         self.conveyor.serving.is_some()
             && core.directory.leased_records(self.conveyor.lending().group, self.lease_records.as_deref())
+    }
+
+    /// Whether an active prompt group is currently blocked waiting to acquire
+    /// its lent bank/host records (e.g. behind in-flight promotion or write-back
+    /// copies on `LinkMover`).
+    pub(super) fn awaiting_lease(&self, core: &Core) -> bool {
+        self.conveyor.serving.is_some() && !self.leased(core)
     }
 
     /// Give each of `opened.cold` of tier `index`'s pass set `set_idx` its

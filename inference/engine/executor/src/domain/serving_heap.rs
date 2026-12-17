@@ -109,6 +109,9 @@ pub struct StreamedVerifyPrior {
     /// `None` when the widest priced verify pass fits in VRAM or bank capacity
     /// is unavailable.
     pub vram_knee_rows: Option<usize>,
+    /// Whether the expert bank is actively running initial SSD -> RAM/VRAM
+    /// cover reads (`ElasticBank::cover_reading()`).
+    pub cover_reading: bool,
 }
 
 impl TwoRowPricing {
@@ -495,6 +498,7 @@ pub(super) struct RuntimeDrafterYield {
     yielded: bool,
     yielded_at_steps: u64,
     yielded_structural_epoch: u64,
+    last_structural_epoch: Option<u64>,
     reprobe_opened_at_steps: u64,
     next_reprobe_at_steps: u64,
     backoff: u32,
@@ -565,12 +569,130 @@ pub(super) struct OptionalSlot<T: Clone> {
 /// uses each cache holding's value counts since it was retained
 /// (`memory::ledger::Value::recompute`). A component's count starts again
 /// as it loads again.
+/// Live valuation summary of unsubmitted retained prefixes across both state
+/// pools (`HistoryState` and `RecurrentState`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrefixValuation {
+    /// Expected prefill tokens lost by evicting the single least-valuable
+    /// unsubmitted entry (`min_e (e.saved_tokens * chance(e))`): prices one
+    /// `RecurrentState` bank.
+    pub entry_expected_tokens: f64,
+    /// Minimum subtree-propagated hit probability across unsubmitted entries
+    /// (`min_e max_{d in subtree(e)} chance(d)`): prices shared `HistoryState`
+    /// KV rows without diluting them behind short leaf checkpoints or stale
+    /// ancestors on an active conversation path.
+    pub min_history_chance: f64,
+    /// Total unique history tokens across all unsubmitted entries
+    /// (`sum_e e.saved_tokens`).
+    pub total_history_tokens: u64,
+    /// Unique history tokens held by the smallest disjoint unsubmitted root
+    /// path, used as the minimum `HistoryState` release unit in
+    /// `ExecutorDomain::value_cache`'s marginal bank counterfactual.
+    pub min_history_path_tokens: u64,
+}
+
+impl PrefixValuation {
+    /// Single-entry valuation from saved tokens and observed hits (at least 1).
+    pub fn from_tokens_hits(tokens: u64, hits: u64) -> Self {
+        let uses = hits.max(1) as f64;
+        Self {
+            entry_expected_tokens: tokens as f64 * uses,
+            min_history_chance: uses,
+            total_history_tokens: tokens,
+            min_history_path_tokens: tokens,
+        }
+    }
+}
+
+/// Exact per-token `HistoryState` KV bytes across full/block-indexed history
+/// domains of `plan` (excluding fixed-length sliding windows and shared views).
+pub(super) fn history_bytes_per_token(plan: &crate::planning::ResourcePlan) -> f64 {
+    plan.target_state()
+        .domains
+        .iter()
+        .map(|d| match d.kind {
+            magnitude_state::HistoryDomainKind::Token => d.row_bytes as f64,
+            magnitude_state::HistoryDomainKind::Block { rate } if rate > 0 => d.row_bytes as f64 / rate as f64,
+            magnitude_state::HistoryDomainKind::Window { .. }
+            | magnitude_state::HistoryDomainKind::Block { .. }
+            | magnitude_state::HistoryDomainKind::Shared { .. } => 0.0,
+        })
+        .sum()
+}
+
+/// Single owner for stamping `CacheKind::Prefix` per-byte `Value` onto both
+/// `HistoryState` and `RecurrentState` slabs from `valuation` and the load's
+/// effective prefill cost (`seconds_per_token`). Called both by
+/// `ExecutorDomain::value_cache` and after each eviction inside
+/// `make_prefix_reclaimer` so `BankIdle` reclaim re-checks live remaining
+/// prefix value immediately.
+pub(super) fn apply_prefix_valuation(
+    slabs: &super::state::StateSlabsInner,
+    valuation: Option<PrefixValuation>,
+    seconds_per_token: Option<f64>,
+    history_row_bytes_per_token: f64,
+    retained_entry_bytes: u64,
+) {
+    let Some(val) = valuation else {
+        slabs.value_prefix_pools(Value::NONE, Value::NONE);
+        return;
+    };
+    let Some(s_per_tok) = seconds_per_token.filter(|&s| s.is_finite() && s > 0.0) else {
+        return;
+    };
+    let history_held = slabs.history_prefix_held();
+    let recurrent_held = slabs.recurrent_prefix_held();
+
+    let recurrent_val = if let Some(unit) = std::num::NonZeroU64::new(retained_entry_bytes) {
+        let entry_bytes = if recurrent_held > 0 {
+            std::num::NonZeroU64::new(unit.get().min(recurrent_held)).unwrap_or(unit)
+        } else {
+            unit
+        };
+        let seconds = (val.entry_expected_tokens * s_per_tok).max(0.0);
+        if seconds.is_finite() {
+            Value::per_byte(seconds, entry_bytes)
+        } else {
+            Value::NONE
+        }
+    } else {
+        Value::NONE
+    };
+
+    let history_val = if val.total_history_tokens > 0 && history_held > 0 {
+        let tokens_f = val.total_history_tokens as f64;
+        let bytes_per_token = (history_held as f64 / tokens_f).max(history_row_bytes_per_token);
+        let denom = (bytes_per_token * tokens_f).ceil().max(1.0) as u64;
+        let seconds = (val.min_history_chance * tokens_f * s_per_tok).max(0.0);
+        if let Some(bytes) = std::num::NonZeroU64::new(denom) {
+            if seconds.is_finite() {
+                Value::per_byte(seconds, bytes)
+            } else {
+                Value::NONE
+            }
+        } else {
+            Value::NONE
+        }
+    } else {
+        recurrent_val
+    };
+
+    slabs.value_prefix_pools(history_val, recurrent_val);
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Served {
     /// Decode steps: the bank's slots above its floor serve each.
     decode_steps: u64,
     /// Multi-place prompt groups opened: warm `GraphSlots` save their rebuild.
     pub(super) prompt_groups: u64,
+    /// Token-weighted EWMA of observed prefill seconds per token across
+    /// completed multi-row target forwards (`None` until measured).
+    prefill_seconds_per_token: Option<f64>,
+    /// Last modeled prior prefill seconds per token from `serving_prior_at`,
+    /// used as fallback until real prefill is observed and by synchronous
+    /// `BankIdle` prefix re-valuation inside `make_prefix_reclaimer`.
+    prior_prefill_seconds_per_token: Option<f64>,
     /// Exposed host wall `(observed_device_bytes, observed_seconds)` spent
     /// detaching/surrendering `GraphSlots` on the last release (`None` until
     /// measured at runtime). Discrete CUDA scales proportionally by
@@ -597,6 +719,42 @@ pub(super) struct Served {
 }
 
 impl Served {
+    /// Record an observed multi-row prefill forward (`tokens > 1`, positive
+    /// finite wall `seconds`) into the token-weighted EWMA of prefill cost so
+    /// deep/streamed prefix valuation tracks real recompute time rather than an
+    /// optimistic short-depth resident prior.
+    pub(super) fn record_prefill(&mut self, tokens: u64, seconds: f64) {
+        if tokens > 1 && seconds.is_finite() && seconds > 0.0 {
+            let sample = seconds / tokens as f64;
+            self.prefill_seconds_per_token = Some(match self.prefill_seconds_per_token {
+                None => sample,
+                Some(prev) => {
+                    let alpha = (tokens as f64 / (tokens as f64 + 4096.0)).clamp(0.05, 0.5);
+                    prev + alpha * (sample - prev)
+                }
+            });
+        }
+    }
+
+    pub(super) fn record_prior_prefill_rate(&mut self, prefill_tokens_per_s: f64) {
+        if prefill_tokens_per_s.is_finite() && prefill_tokens_per_s > 0.0 {
+            self.prior_prefill_seconds_per_token = Some(1.0 / prefill_tokens_per_s);
+        }
+    }
+
+    /// Effective prefill seconds per token: takes the slower (larger seconds
+    /// per token) of the observed prefill EWMA and the modeled resident prior,
+    /// so streamed/deep-context prefill slowdown is reflected faithfully without
+    /// short warm/toy launches undercutting the resident compute floor.
+    pub(super) fn effective_prefill_seconds_per_token(&self) -> Option<f64> {
+        match (self.prefill_seconds_per_token, self.prior_prefill_seconds_per_token) {
+            (Some(obs), Some(prior)) => Some(obs.max(prior)),
+            (Some(obs), None) => Some(obs),
+            (None, Some(prior)) => Some(prior),
+            (None, None) => None,
+        }
+    }
+
     /// Record an observed round-trip wall-clock rebuild penalty (seconds) for
     /// `IdleClass`, keeping the learned cost across future evictions.
     pub(super) fn record_idle_class_rebuild(&mut self, seconds: f64) {
@@ -1165,50 +1323,78 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             let allow_disk_fill = self.requests.is_empty();
             let _ = bank.settle_homes(self.resources.ledgers(), allow_disk_fill)?;
         }
-        let mut next = self.next_bank_move(bank)?;
-        if matches!(next, Some((_, BankMove::Shrink { .. })))
-            && self.reclaim_over_bank_ceiling() > 0
-        {
-            next = self.next_bank_move(bank)?;
-        }
-        match next {
-            None => {
-                let _ = self.reclaim_over_bank_ceiling();
-                Ok(Followed::Holds)
-            }
+        // Before deriving the next bank move, synchronously reclaim any
+        // lower-value yielding caches (`Spare`, `GraphSlots`, `Prefix`) and
+        // already-free `Records` pool blocks when holdings sit above the
+        // elastic bank hold ceiling (`min(bank_hold_ceiling, cap)`). Running
+        // this BEFORE `next_bank_move` ensures an over-ceiling store with
+        // yielding cache or unreturned `bank_spare` never skips reclamation
+        // and loops on doomed `BankMove::Grow` attempts.
+        let _ = self.reclaim_over_bank_ceiling(bank)?;
+        match self.next_bank_move(bank)? {
+            None => Ok(Followed::Holds),
             Some((holding, BankMove::Shrink { to })) => self.shrink_expert_bank_to(bindings, holding, to, wake).map(Followed::Shrank),
             Some((holding, BankMove::Grow { to })) => self.grow_expert_bank(holding, to, super::GrowthMode::Serving, wake, slot_wake).map(Followed::Grew),
         }
     }
 
-    /// Synchronously reclaim yielding caches (`GraphSlots`, `Prefix`) through
-    /// the uniform ledger reclaimer when total store holdings sit above the
-    /// elastic bank hold ceiling (`min(bank_hold_ceiling, cap)` /
-    /// `min(pinned_budget, cap)`). Returns the total bytes reclaimed.
-    fn reclaim_over_bank_ceiling(&self) -> u64 {
+    /// Synchronously reclaim yielding caches (`Spare`, `GraphSlots`, `Prefix`)
+    /// and flush any already-free whole `Records` pool blocks when total store
+    /// holdings or live physical residency sit above the elastic bank hold
+    /// ceiling (`min(bank_hold_ceiling, cap)` / `min(pinned_budget, cap)`).
+    /// Returns the total bytes reclaimed.
+    fn reclaim_over_bank_ceiling(&self, bank: &dyn super::ElasticBank) -> Result<u64, DomainError> {
         let mut reclaimed = 0u64;
         let ledgers = self.resources.ledgers();
         let device = ledgers.device();
         let dev_est = device.estimate();
         let dev_ceiling = dev_est.bank_hold_ceiling();
         let dev_limit = dev_est.cap().map_or(dev_ceiling, |cap| dev_ceiling.min(cap));
-        let dev_over = dev_est.held_now().saturating_sub(dev_limit);
+        let wddm_live_excess = if dev_est.is_wddm_local() {
+            self.domain.device().device_local_headroom().map_or(0, |live| {
+                crate::memory::supply::wddm_local_cache_reserve(live.budget)
+                    .saturating_sub(live.left)
+            })
+        } else {
+            0
+        };
+        let dev_over = dev_est
+            .held_now()
+            .saturating_sub(dev_limit)
+            .max(dev_est.bank_reserve_excess())
+            .max(wddm_live_excess);
         if dev_over > 0 {
+            let spare_yields = dev_est.releasable_spare() > 0;
             let gs_yields = dev_est.graph_slots_yield_to_bank();
             let prefix_yields = dev_est.prefix_yields_to_bank();
-            if gs_yields || prefix_yields {
+            if spare_yields || gs_yields || prefix_yields {
                 reclaimed = reclaimed.saturating_add(device.reclaim_kinds(
                     dev_over,
-                    crate::memory::ledger::ReliefBoundary::Idle,
-                    |ck| (gs_yields && ck == CacheKind::GraphSlots) || (prefix_yields && ck == CacheKind::Prefix),
+                    crate::memory::ledger::ReliefBoundary::BankIdle,
+                    |ck| {
+                        (spare_yields && ck == CacheKind::Spare)
+                            || (gs_yields && ck == CacheKind::GraphSlots)
+                            || (prefix_yields && ck == CacheKind::Prefix)
+                    },
                 ));
+            }
+            if !bank.records_releasing(crate::planning::BankTier::Bank) {
+                let after = device.estimate();
+                let remaining = after
+                    .bank_reserve_excess()
+                    .max(wddm_live_excess.saturating_sub(reclaimed));
+                if remaining > 0 && after.bank_spare() > 0 {
+                    reclaimed = reclaimed.saturating_add(
+                        bank.return_free_blocks(crate::planning::BankTier::Bank, remaining)?,
+                    );
+                }
             }
         }
         let host = ledgers.host();
         if host.store() != device.store() {
             let host_est = host.estimate();
             let has_host_cache = host_est.cache_of(CacheKind::Table) > 0
-                || self.family.expert_bank().is_some_and(|bank| bank.host_slots() > 0);
+                || bank.host_slots() > 0;
             if has_host_cache {
                 let host_limit = host_est
                     .cap()
@@ -1219,13 +1405,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 if host_over > 0 && (table_yields || gs_yields) {
                     reclaimed = reclaimed.saturating_add(host.reclaim_kinds(
                         host_over,
-                        crate::memory::ledger::ReliefBoundary::Idle,
+                        crate::memory::ledger::ReliefBoundary::BankIdle,
                         |ck| (table_yields && ck == CacheKind::Table) || (gs_yields && ck == CacheKind::GraphSlots),
                     ));
                 }
             }
         }
-        reclaimed
+        Ok(reclaimed)
     }
 
     /// Shrink the state stores and return vacated physical state-pool blocks to
@@ -1263,9 +1449,45 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let grow_pauses = self
             .last_grow_pause
             .map(|pause| super::effective_grow_pause_seconds(pause, now));
+        let group_class_open = self.group_class.is_some();
+        let drafter_yielded = self.drafter_yield.yielded;
         self.derive_bank(bank, |derived| {
+            // Two single-owner anti-thrash filters on `HostTier`:
+            // 1. While a temporary prefill `GroupClass` is open, defer cold
+            //    `0 -> N` `HostTier` growth (e.g. a whole bank that transiently
+            //    dipped 256 -> 253 for a single prefill): once `GroupClass`
+            //    closes moments later, VRAM either regrows back to whole or
+            //    stays partial and grows `HostTier` cleanly.
+            // 2. While the drafter is temporarily runtime-yielded, retain an
+            //    already-warm `HostTier` when `HostRam` has no deficit
+            //    (`owed == 0`): restoring the drafter at idle will shrink VRAM
+            //    back below whole, and dropping 9+ GB of warm host experts
+            //    only to re-allocate and re-read from SSD seconds later stalls
+            //    decode by >2 s.
+            let filtered: Vec<_> = derived
+                .iter()
+                .copied()
+                .filter(|&(target, slots)| {
+                    if group_class_open
+                        && matches!(target.holding, BankHolding::Host)
+                        && target.at == 0
+                        && slots > 0
+                    {
+                        return false;
+                    }
+                    if drafter_yielded
+                        && matches!(target.holding, BankHolding::Host)
+                        && target.at > 0
+                        && slots == 0
+                        && target.owed == 0
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
             select_bank_move(
-                derived,
+                &filtered,
                 |tier| self.resources.ledgers().of(tier),
                 &self.growth_refused,
                 &grow_pauses,
@@ -1484,7 +1706,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     ///   pay again, along the model store's read line, over its uses.
     /// A kind whose figures are not priced yet keeps the ledger's value of a
     /// new entry.
-    pub fn value_cache(&mut self, prefix: Option<(u64, u64)>) -> Result<(), DomainError> {
+    pub fn value_cache(&mut self, prefix: Option<PrefixValuation>) -> Result<(), DomainError> {
         let mut held_step_seconds = None;
         if let Some(bank) = self.family.expert_bank() {
             let device_ledger = self.resources.ledgers().device().clone();
@@ -1543,7 +1765,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                             .and_then(|plan| {
                                 let current = bank.slots();
                                 let floor = plan.floor();
-                                if !plan.whole_at(current) || current <= floor {
+                                if current <= floor {
                                     return None;
                                 }
                                 let at_held = held_step_seconds?;
@@ -1624,7 +1846,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 )
                 .unwrap_or_else(|never| match never {});
                 let releasable_gs = self.idle_class.bytes().min(est.cache_of(CacheKind::GraphSlots));
-                let prefix_total = est.releasable_prefix();
+                let prefix_total = est
+                    .releasable_prefix()
+                    .saturating_add(est.prefix_unlocked_spare());
                 if (free_base >= plan.ceiling && hold_without >= current)
                     || (releasable_gs == 0 && prefix_total == 0)
                 {
@@ -1634,6 +1858,23 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     // `host_slots` fixed; on UMA (`!plan.tiered()`), `host_slots`
                     // is 0 (`HeldSlots::unified`).
                     let host_slots = if plan.tiered() { bank.host_slots() } else { 0 };
+                    let host_reload_seconds = if plan.tiered() && host_slots > 0 {
+                        let read_line = self.expert_measures().and_then(|measures| measures.read.measured().copied());
+                        plan.host_charge(host_slots)
+                            .ok()
+                            .zip(read_line)
+                            .map_or(0.0, |(host_bytes, line)| line.seconds(host_bytes))
+                    } else {
+                        0.0
+                    };
+                    let history_held = self.state_slabs.history_prefix_held();
+                    let recurrent_held = self.state_slabs.recurrent_prefix_held();
+                    let min_history_path_bytes = prefix
+                        .filter(|v| v.total_history_tokens > 0 && history_held > 0)
+                        .map_or(0, |v| {
+                            ((u128::from(history_held) * u128::from(v.min_history_path_tokens))
+                                / u128::from(v.total_history_tokens)) as u64
+                        });
                     let floor_charge = charge(floor);
                     let current_charge = charge(current);
                     let lo_slots = if hold_without < current { hold_without } else { free_base };
@@ -1642,9 +1883,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                         // Price the physically surrendered victim extent:
                         // - `GraphSlots` (`evicts_graph_slots = true`) releases whole
                         //   (`release_unit == victim_bytes`).
-                        // - `Prefix` (`evicts_graph_slots = false`) uses `Reclaim::Deferred`
-                        //   and drops whole retained prefix entries (`release_unit`), so even
-                        //   a 1-byte shortfall pays at least one full `release_unit`!
+                        // - `Prefix` (`evicts_graph_slots = false`) drops whole retained
+                        //   prefix entries (or whole shared history paths when the
+                        //   shortfall exceeds `RecurrentState` holdings), so even a
+                        //   1-byte shortfall pays at least one full `release_unit`!
                         let marginal_for = |victim_bytes: u64, release_unit: u64, evicts_graph_slots: bool, uses: u64| -> Result<(Value, u64), DomainError> {
                             if victim_bytes == 0 {
                                 return Ok((Value::NONE, lo_slots));
@@ -1672,11 +1914,21 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                                 victim_bytes
                             } else if hi_slots > current {
                                 let needed_growth = charge(hi_slots).saturating_sub(current_charge);
-                                est.min_prefix_release(needed_growth, victim_bytes, release_unit, prefill_reserve)
+                                let unit = if needed_growth > recurrent_held && min_history_path_bytes > 0 {
+                                    release_unit.max(min_history_path_bytes).min(victim_bytes)
+                                } else {
+                                    release_unit
+                                };
+                                est.min_prefix_release(needed_growth, victim_bytes, unit, prefill_reserve)
                                     .unwrap_or(0)
                             } else {
                                 let target_above_floor = charge(hi_slots).saturating_sub(floor_charge);
-                                est.min_prefix_hold_release(target_above_floor, victim_bytes, release_unit)
+                                let unit = if target_above_floor > recurrent_held && min_history_path_bytes > 0 {
+                                    release_unit.max(min_history_path_bytes).min(victim_bytes)
+                                } else {
+                                    release_unit
+                                };
+                                est.min_prefix_hold_release(target_above_floor, victim_bytes, unit)
                                     .unwrap_or(0)
                             };
                             let Some(bytes) = std::num::NonZeroU64::new(surrendered) else {
@@ -1687,7 +1939,29 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                                 .decode_step_seconds(&victim_held)?
                                 .expect("cached decode_price is available");
                             let saved = (at_lo - at_victim).max(0.0);
-                            Ok((Value::recompute(saved, uses.max(1), bytes), hi_slots))
+                            // Crossing the `Streamed -> Resident` cliff (`whole_at(hi_slots)`)
+                            // accelerates every future decode step across all turns when
+                            // competing against idle `GraphSlots` (`evicts_graph_slots`).
+                            // Against active `Prefix` (`!evicts_graph_slots`), keep the
+                            // per-turn horizon `uses` AND deduct measured `HostTier` SSD
+                            // reload cost so transient idle excursions never wipe deep
+                            // conversation history or thrash a warm `HostTier`.
+                            let effective_uses = if evicts_graph_slots && !plan.whole_at(lo_slots) && plan.whole_at(hi_slots) {
+                                bank_uses.max(uses).max(1)
+                            } else {
+                                uses.max(1)
+                            };
+                            let teardown_penalty = if !evicts_graph_slots
+                                && hi_slots > current
+                                && !plan.whole_at(current)
+                                && plan.whole_at(hi_slots)
+                            {
+                                host_reload_seconds
+                            } else {
+                                0.0
+                            };
+                            let net_saved_total = (saved * effective_uses as f64 - teardown_penalty).max(0.0);
+                            Ok((Value::per_byte(net_saved_total, bytes), hi_slots))
                         };
                         let prefix_entry = self.retained_entry_bytes().min(prefix_total);
                         let prefix_unit = if prefix_entry > 0 { prefix_entry } else { prefix_total };
@@ -1758,12 +2032,19 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                                             .expect("cached decode_price is available");
                                         let saved = (at_lo - at_whole).max(0.0);
                                         if saved > 0.0 {
-                                            gs_val = gs_val.max(Value::recompute(saved, bank_uses.max(1), total_surrendered));
-                                            prefix_val = prefix_val.max(Value::recompute(
-                                                saved,
-                                                prefix_bank_uses.max(1),
-                                                total_surrendered,
-                                            ));
+                                            let cliff_val_gs = Value::recompute(saved, bank_uses.max(1), total_surrendered);
+                                            gs_val = gs_val.max(cliff_val_gs);
+                                            let teardown_penalty = if combined_hi > current && !plan.whole_at(current) {
+                                                host_reload_seconds
+                                            } else {
+                                                0.0
+                                            };
+                                            let net_saved_prefix =
+                                                (saved * prefix_bank_uses.max(1) as f64 - teardown_penalty).max(0.0);
+                                            if net_saved_prefix > 0.0 {
+                                                let cliff_val_prefix = Value::per_byte(net_saved_prefix, total_surrendered);
+                                                prefix_val = prefix_val.max(cliff_val_prefix);
+                                            }
                                         }
                                     }
                                 }
@@ -1854,20 +2135,26 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             }
         }
         self.value_idle_class();
-        if let (Some((tokens, hits)), Some(bytes)) = (prefix, std::num::NonZeroU64::new(self.retained_entry_bytes())) {
-            let prefix_held = self.resources.ledgers().device().estimate().cache_of(CacheKind::Prefix);
-            let entry_bytes = if prefix_held > 0 {
-                std::num::NonZeroU64::new(bytes.get().min(prefix_held)).unwrap_or(bytes)
-            } else {
-                bytes
-            };
+        if let Some(prefix_val) = prefix {
             let rates = match held_step_seconds {
                 Some(seconds) => self.serving_prior_at(Some(seconds))?,
                 None => self.serving_prior()?,
             };
             if let Some(rates) = rates {
-                let seconds = tokens as f64 / rates.prefill_tokens_per_s;
-                self.state_slabs.value_prefix(Value::recompute(seconds, hits.max(1), entry_bytes));
+                self.served.borrow_mut().record_prior_prefill_rate(rates.prefill_tokens_per_s);
+            }
+            let seconds_per_token = self.served.borrow().effective_prefill_seconds_per_token();
+            let history_row_bytes = history_bytes_per_token(self.execution.resources());
+            let retained_entry_bytes = self.retained_entry_bytes();
+            let slabs_rc = self.state_slabs.weak().upgrade();
+            if let Some(slabs_rc) = slabs_rc {
+                apply_prefix_valuation(
+                    &slabs_rc.borrow(),
+                    Some(prefix_val),
+                    seconds_per_token,
+                    history_row_bytes,
+                    retained_entry_bytes,
+                );
             }
         }
         let read = self.expert_measures().and_then(|measures| measures.read.measured().copied());
@@ -2442,6 +2729,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             accepts: regime.accepts,
             stand: regime.stand,
             vram_knee_rows,
+            cover_reading: bank.cover().reading,
         }))
     }
 
@@ -2510,11 +2798,16 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         if self.head_component.loader().is_none() {
             return Ok(false);
         }
-        let bank_info = self.family.expert_bank().zip(self.expert_bank_plan());
-        let current_slots = bank_info.map_or(0, |(bank, _)| bank.slots());
-        let structural_epoch = bank_info.map_or(0, |(bank, _)| bank.structural_regime_epoch());
-        let cover_reading = bank_info.is_some_and(|(bank, _)| bank.cover().reading);
-        let partial_bank = bank_info.is_some_and(|(bank, plan)| !plan.whole_at(bank.slots()));
+        let (current_slots, structural_epoch, cover_reading, partial_bank) =
+            match self.family.expert_bank().zip(self.expert_bank_plan()) {
+                Some((bank, plan)) => (
+                    bank.slots(),
+                    bank.structural_regime_epoch(),
+                    bank.cover().reading,
+                    !plan.whole_at(bank.slots()),
+                ),
+                None => (0, 0, false, false),
+            };
         let decode_steps = self.served.borrow().decode_steps;
 
         if self.drafter_yield.yielded {
@@ -2580,7 +2873,18 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         }
 
         // Only yield while the drafter is resident and initial SSD cover reads
-        // are not actively warming an expert bank.
+        // are not actively warming an expert bank. Advance `reprobe_opened_at_steps`
+        // across cold cover reads and structural regime transitions so a cold-SSD
+        // `plain_streak` cannot immediately fire Trigger A the moment warming
+        // finishes into RAM.
+        let regime_changed = self
+            .drafter_yield
+            .last_structural_epoch
+            .is_some_and(|prev| prev != structural_epoch);
+        self.drafter_yield.last_structural_epoch = Some(structural_epoch);
+        if cover_reading || regime_changed {
+            self.drafter_yield.reprobe_opened_at_steps = decode_steps;
+        }
         if !self.head_component.is_bound_or_idle() || cover_reading {
             return Ok(false);
         }
@@ -2623,9 +2927,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             }
         };
 
-        // Trigger A: sustained plain decode -> yield drafter so prefill skips
-        // target feature fusion and head KV injection and freed VRAM/UMA serves
-        // KV/prefix caches or elastic expert-bank growth.
+        // Trigger A: sustained plain decode -> yield drafter so freed VRAM/UMA
+        // grows a partial expert bank meaningfully (or unlocks `Whole`), or at
+        // an idle boundary on a resident/dense model so subsequent prefills
+        // skip target feature fusion and head KV injection.
         // Require at least `RUNTIME_YIELD_PLAIN_STREAK` fresh decode steps
         // since the last re-probe window opened so plain steps accumulated
         // while yielded never immediately re-trigger a yield before probing.
@@ -2633,7 +2938,40 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             && decode_steps >= self.drafter_yield.reprobe_opened_at_steps.saturating_add(RUNTIME_YIELD_PLAIN_STREAK)
         {
             let freed_bytes = self.head_component.own_bytes().unwrap_or(0);
-            if self.yield_drafter_for_bank(bindings)? {
+            let should_yield = if let Some(plan) = self.expert_bank_plan().filter(|_| partial_bank) {
+                // On a partial expert bank, only park the drafter for sustained
+                // plain decode when freeing its VRAM relieves an active hold
+                // deficit, unlocks full `Whole` residency, or converts at least
+                // half of `freed_bytes` into new bank slots: parking 660 MB for
+                // 0-2 slots near the ceiling burns ~400-500 ms synchronously
+                // while stranding subsequent high-acceptance requests (e.g.
+                // structured JSON) off the drafter.
+                let charge = |slots| {
+                    plan.resident_charge(slots)
+                        .expect("invariant violated: a bank plan charges every size within its ceiling")
+                };
+                let est = self.resources.ledgers().device().estimate();
+                let hold_without = crate::experts::derived::slots_within(
+                    est.hold_room_with(0),
+                    (plan.floor(), current_slots),
+                    &|s| Ok::<_, std::convert::Infallible>(charge(s)),
+                )
+                .unwrap_or_else(|never| match never {});
+                let slots_with_yield = self.bank_slots_after_drafter_yield(plan, current_slots, freed_bytes);
+                let net_gained_bytes = charge(slots_with_yield).saturating_sub(charge(hold_without));
+                plan.whole_at(slots_with_yield)
+                    || (slots_with_yield > hold_without && net_gained_bytes.saturating_mul(2) >= freed_bytes)
+            } else {
+                // On a resident (`Whole`) MoE or dense model there is no
+                // partial expert bank waiting for VRAM, and plain decode with
+                // the drafter resident already runs at full target speed. Never
+                // inject a ~500 ms synchronous mid-request park stall while a
+                // request is actively streaming; only yield proactively at an
+                // idle boundary (or on-demand via ledger reclaim under VRAM
+                // pressure).
+                self.requests.is_empty()
+            };
+            if should_yield && self.yield_drafter_for_bank(bindings)? {
                 let interval = (RUNTIME_YIELD_REPROBE_BASE_STEPS << self.drafter_yield.backoff.min(3)).min(4096);
                 self.drafter_yield.yielded = true;
                 self.drafter_yield.yielded_at_steps = decode_steps;
@@ -2658,23 +2996,14 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         // bank, check whether handing the drafter's footprint to the expert
         // bank is predicted (via `decode_price()`) to beat active drafting by
         // at least 5%.
-        let Some((bank, plan)) = bank_info.filter(|_| partial_bank) else {
+        let Some((bank, plan)) = self.family.expert_bank().zip(self.expert_bank_plan()).filter(|_| partial_bank) else {
             return Ok(false);
         };
         if signal.draft_streak >= RUNTIME_YIELD_DRAFT_STREAK {
             if let Some(draft_tps) = signal.draft_tps.filter(|&r| r.is_finite() && r > 0.0) {
                 let draft_bytes = self.head_component.own_bytes().unwrap_or(0);
                 if draft_bytes > 0 {
-                    let charge = |slots| {
-                        plan.resident_charge(slots)
-                            .expect("invariant violated: a bank plan charges every size within its ceiling")
-                    };
-                    let s_without = crate::experts::derived::slots_within(
-                        draft_bytes,
-                        (current_slots, plan.ceiling),
-                        &|s| Ok::<_, std::convert::Infallible>(charge(s)),
-                    )
-                    .unwrap_or_else(|never| match never {});
+                    let s_without = self.bank_slots_after_drafter_yield(plan, current_slots, draft_bytes);
                     if s_without > current_slots {
                         let host_slots = if plan.tiered() { bank.host_slots() } else { 0 };
                         let held_with = plan.held_slots_runtime(current_slots, host_slots);
@@ -2723,6 +3052,44 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         }
 
         Ok(false)
+    }
+
+    /// Reachable expert-bank slot count if the drafter yields `freed_bytes`.
+    /// When the bank ceiling is `Whole` (`plan.whole_at(plan.ceiling)`), also
+    /// credits releasable `GraphSlots` and `Prefix` coalition room that yields
+    /// to cross the `Streamed -> Resident` cliff once the drafter steps aside.
+    fn bank_slots_after_drafter_yield(
+        &self,
+        plan: &crate::planning::ExpertBankPlan,
+        current_slots: u64,
+        freed_bytes: u64,
+    ) -> u64 {
+        let charge = |slots| {
+            plan.resident_charge(slots)
+                .expect("invariant violated: a bank plan charges every size within its ceiling")
+        };
+        let est = self.resources.ledgers().device().estimate();
+        let room_with_yield = if plan.whole_at(plan.ceiling) {
+            let releasable_gs = self.idle_class.bytes().min(est.cache_of(CacheKind::GraphSlots));
+            let releasable_prefix = est
+                .releasable_prefix()
+                .saturating_add(est.prefix_unlocked_spare());
+            est.bank_growth_room(
+                freed_bytes
+                    .saturating_add(releasable_gs)
+                    .saturating_add(releasable_prefix),
+                releasable_gs > 0,
+                plan.prefill_idle_class_bytes,
+            )
+        } else {
+            est.bank_growth_room(freed_bytes, false, plan.prefill_idle_class_bytes)
+        };
+        crate::experts::derived::slots_within(
+            freed_bytes.max(room_with_yield),
+            (current_slots, plan.ceiling),
+            &|s| Ok::<_, std::convert::Infallible>(charge(s)),
+        )
+        .unwrap_or_else(|never| match never {})
     }
 
     /// Open a pending runtime-yield restore or backed-off re-probe window at

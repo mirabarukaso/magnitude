@@ -45,9 +45,15 @@ impl CacheReclaimer for TableReclaimer {
         if keep_table_resident(&bank, self.ceiling).map_err(ReclaimError::Invariant)? {
             return Ok(ReclaimOutcome::AtFloor);
         }
-        // Wait for a gap between flights before mutating a stored table's slabs.
+        // Wait for a gap between flights before mutating a stored table's slabs;
+        // report `Pending` when records above floor exist so callers wait rather
+        // than treating busy reclaimable table cache as `AtFloor` (#620).
         if !bank.watcher.shared().in_gap() {
-            return Ok(ReclaimOutcome::AtFloor);
+            return Ok(if table.records() > self.floor {
+                ReclaimOutcome::Pending
+            } else {
+                ReclaimOutcome::AtFloor
+            });
         }
         let from = table.records();
         if from <= self.floor {
@@ -83,9 +89,12 @@ impl CacheReclaimer for TableReclaimer {
                     .map_err(|error| ReclaimError::Invariant(error.to_string()))?;
                 Ok(returned)
             })?;
-        match returned {
-            0 => Ok(ReclaimOutcome::AtFloor),
-            n => Ok(ReclaimOutcome::Reclaimed(n)),
+        if returned > 0 {
+            Ok(ReclaimOutcome::Reclaimed(returned))
+        } else if bank.pool_releasing(tier).is_some() {
+            Ok(ReclaimOutcome::Pending)
+        } else {
+            Ok(ReclaimOutcome::AtFloor)
         }
     }
 }
@@ -743,6 +752,10 @@ impl ElasticBank for ServedBank {
 
     fn records_releasing(&self, tier: BankTier) -> bool {
         self.bank.pool_releasing(tier).is_some()
+    }
+
+    fn return_free_blocks(&self, tier: BankTier, need: u64) -> Result<u64, DomainError> {
+        self.bank.return_free_blocks(tier, need)
     }
 
     fn residency(&self) -> Result<ExpertResidency, DomainError> {
