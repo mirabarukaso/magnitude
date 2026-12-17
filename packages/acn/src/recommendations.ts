@@ -25,6 +25,7 @@ import { AcnChanges } from "./changes"
 import { LocalInferenceHardware } from "./local-inference-hardware"
 import { LocalModelSources, type ExploreModelSource } from "./local-model-sources"
 import { LocalModels } from "./local-models"
+import { isPortableRuntime } from "./portable"
 
 /** The decode speed below which a fitting model is practically unusable (e.g. 0 tok/s). */
 export const USABLE_TOKENS_PER_SECOND = 1
@@ -284,6 +285,15 @@ export const RecommendationsLive: Layer.Layer<
     Effect.forkScoped,
   )
   return Recommendations.of({
-    get: (developerCountry) => Effect.map(inputs, (current) => projectRecommendations({ ...current, developerCountry })),
+    get: (developerCountry) => isPortableRuntime(process.env)
+      ? Effect.succeed({
+          complete: true,
+          measured: 0,
+          rungs: 0,
+          models: [],
+          roomShortfall: Option.none(),
+          families: [],
+        })
+      : Effect.map(inputs, (current) => projectRecommendations({ ...current, developerCountry })),
   })
 }))

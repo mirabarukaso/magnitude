@@ -7,6 +7,7 @@ import { registerStatusCommand } from "./commands/status"
 import { registerServeCommand } from "./commands/serve"
 import { registerInferenceCommands } from "./commands/inference"
 import { registerConnectionsCommand } from "./commands/connections"
+import { isMagnitudePortable } from "@magnitudedev/daemon-management/desktop-native"
 import { registerHuggingFaceCommand } from "./commands/hugging-face-account"
 
 export const createProgram = (): Command => {
@@ -27,9 +28,28 @@ export const createProgram = (): Command => {
   program.command("_convert-server", { hidden: true }).option("--unit")
     .action(options => import("./startup/convert-server").then(({ runConvertServer }) => runConvertServer(options.unit === true)))
   registerInferenceCommands(program)
-  registerHuggingFaceCommand(program)
+  if (!isMagnitudePortable(process.env)) {
+    registerHuggingFaceCommand(program)
+  } else {
+    const hf = program.command("hf").description("Hugging Face Hub is removed in portable Magnitude")
+    const refuse = () => {
+      console.error("Hugging Face Hub is removed in portable Magnitude. Use a local model directory.")
+      process.exitCode = 1
+    }
+    hf.command("login").action(refuse)
+    hf.command("status").action(refuse)
+    hf.command("logout").action(refuse)
+  }
   registerConnectionsCommand(program)
-  registerUpdateCommand(program)
+  if (!isMagnitudePortable(process.env)) {
+    registerUpdateCommand(program)
+  } else {
+    program.command("update").description("Hosted updates are disabled in portable Magnitude")
+      .action(() => {
+        console.error("Hosted updates are disabled in portable Magnitude.")
+        process.exitCode = 1
+      })
+  }
   registerDocsCommand(program)
   registerCompletionCommand(program)
   program.command("_verify-windows-installation", { hidden: true })

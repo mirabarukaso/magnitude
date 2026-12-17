@@ -3,16 +3,18 @@
 //! generation ends; host-only operations read the shared resolved configuration and never lease
 //! or load.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use magnitude_chat::{GenerationRequest, ReasoningIntent};
 use magnitude_engine::chat::SessionLimits;
 use magnitude_engine::invocation::{Invocation, ReleaseGuard};
 use magnitude_service_contracts::InventoryError;
-use magnitude_service_contracts::models::ModelLoadStage;
+use magnitude_service_contracts::models::{ModelLoadStage, ReasoningDefaultChoice};
 use magnitude_serving::engine::{EngineHost, EngineInvocation};
 use magnitude_serving::{
-    BoundInvocation, HostChat, LoadProgress, ModelInvocation, ModelLoadProgress,
+    BoundInvocation, GenerationStream, HostChat, LoadProgress, ModelInvocation, ModelLoadProgress,
     ModelLoadStage as ProtocolLoadStage, ModelLookup, ModelUnavailable, ServedModels, ServingError,
 };
 
@@ -64,10 +66,17 @@ impl ServedModels for ServiceModels {
                 engine: resident.client,
                 release: ReleaseGuard::new(release),
             };
+            let (choice, thinking_budget_tokens) =
+                self.instances.reasoning_defaults(&resolved_model);
             Ok(BoundInvocation {
                 model: resolved_model.to_string(),
-                invocation: Box::new(EngineInvocation::new(invocation, SESSION_LIMITS))
-                    as Box<dyn ModelInvocation>,
+                invocation: Box::new(ReasoningDefaultInvocation {
+                    inner: Box::new(EngineInvocation::new(invocation, SESSION_LIMITS)),
+                    defaults: ReasoningDefaults {
+                        choice,
+                        thinking_budget_tokens,
+                    },
+                }) as Box<dyn ModelInvocation>,
             })
         })
     }
@@ -97,6 +106,46 @@ impl ServedModels for ServiceModels {
             };
             Ok(Arc::new(EngineHost::new(host)) as Arc<dyn HostChat>)
         })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ReasoningDefaults {
+    choice: ReasoningDefaultChoice,
+    thinking_budget_tokens: Option<u32>,
+}
+
+struct ReasoningDefaultInvocation {
+    inner: Box<dyn ModelInvocation>,
+    defaults: ReasoningDefaults,
+}
+
+impl ModelInvocation for ReasoningDefaultInvocation {
+    fn generate(self: Box<Self>, mut request: GenerationRequest) -> GenerationStream {
+        apply_reasoning_defaults(&mut request, &self.defaults);
+        self.inner.generate(request)
+    }
+}
+
+fn apply_reasoning_defaults(request: &mut GenerationRequest, defaults: &ReasoningDefaults) {
+    if request.input.reasoning != ReasoningIntent::ModelDefault {
+        return;
+    }
+    match &defaults.choice {
+        ReasoningDefaultChoice::Model => {}
+        ReasoningDefaultChoice::Off => {
+            request.input.reasoning = ReasoningIntent::Disabled;
+        }
+        ReasoningDefaultChoice::Effort { name } => {
+            request.input.reasoning = ReasoningIntent::Effort {
+                effort: name.clone(),
+            };
+        }
+    }
+    if request.controls.reasoning_budget.is_none() {
+        if let Some(tokens) = defaults.thinking_budget_tokens {
+            request.controls.reasoning_budget = NonZeroU32::new(tokens);
+        }
     }
 }
 

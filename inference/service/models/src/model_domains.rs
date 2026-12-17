@@ -53,6 +53,21 @@ impl ModelDomainResolver {
     /// alias migration tables including any retired models read once at startup from
     /// `catalog-affiliations.json`).
     pub fn explore_snapshot(&self) -> Result<ExploreResponse, InventoryError> {
+        // Portable builds keep only local disk models; curated Explore / hub catalogs stay empty.
+        if matches!(
+            std::env::var("MAGNITUDE_PORTABLE")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            Some("1") | Some("true") | Some("TRUE")
+        ) {
+            return Ok(ExploreResponse {
+                models: Vec::new(),
+                families: Vec::new(),
+                legacy_aliases: std::collections::BTreeMap::new(),
+                legacy_drafter_aliases: std::collections::BTreeMap::new(),
+            });
+        }
         let retired = self.retired_legacy_aliases()?;
         Ok(build_explore_response(&self.catalog, &retired))
     }

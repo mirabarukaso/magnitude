@@ -36,6 +36,7 @@ import {
 import type * as Native from "@magnitudedev/icn-protocol/schemas"
 import { nativeDrafterReference } from "./drafter-references"
 import type { ResolvedAutomaticLocation } from "./icn/discovery-roots"
+import { isPortableRuntime } from "./portable"
 
 /**
  * Every user choice about local models, persisted under `models` in config.json. `modify` is a
@@ -230,6 +231,118 @@ export const withContextChoice = (
   }
 }
 
+export type ProjectorChoice =
+  | { readonly _tag: "Auto" }
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Path"; readonly path: string }
+
+/** A model's projector choice as clients see it: automatic when config.json names none. */
+export const configuredProjectorChoice = (config: CustomModelsConfig, modelId: ModelId): ProjectorChoice => {
+  const setting = Object.entries(config.projectors).find(([id]) => sameModelId(id, modelId))?.[1]
+  if (setting === "none") return { _tag: "None" }
+  if (setting !== undefined && typeof setting === "object" && "path" in setting) {
+    return { _tag: "Path", path: setting.path }
+  }
+  return { _tag: "Auto" }
+}
+
+/** Stores a model's projector choice; automatic is stored by leaving it out. */
+export const withProjectorChoice = (
+  config: CustomModelsConfig,
+  modelId: ModelId,
+  choice: ProjectorChoice,
+): CustomModelsConfig => {
+  const projectors = Object.fromEntries(Object.entries(config.projectors).filter(([id]) => !sameModelId(id, modelId)))
+  return {
+    ...config,
+    projectors: choice._tag === "Auto" ? projectors
+      : choice._tag === "None" ? { ...projectors, [modelId]: "none" as const }
+      : { ...projectors, [modelId]: { path: choice.path } },
+  }
+}
+
+export type ChatTemplateChoice =
+  | { readonly _tag: "Model" }
+  | { readonly _tag: "Off" }
+  | { readonly _tag: "Path"; readonly path: string }
+
+/** A model's chat template choice; Model when config.json names none. */
+export const configuredChatTemplateChoice = (
+  config: CustomModelsConfig,
+  modelId: ModelId,
+): ChatTemplateChoice => {
+  const setting = Object.entries(config.chatTemplates).find(([id]) => sameModelId(id, modelId))?.[1]
+  if (setting === "off") return { _tag: "Off" }
+  if (setting !== undefined && typeof setting === "object" && "path" in setting) {
+    return { _tag: "Path", path: setting.path }
+  }
+  return { _tag: "Model" }
+}
+
+/** Stores a model's chat template choice; Model is stored by leaving it out. */
+export const withChatTemplateChoice = (
+  config: CustomModelsConfig,
+  modelId: ModelId,
+  choice: ChatTemplateChoice,
+): CustomModelsConfig => {
+  const chatTemplates = Object.fromEntries(
+    Object.entries(config.chatTemplates).filter(([id]) => !sameModelId(id, modelId)),
+  )
+  return {
+    ...config,
+    chatTemplates: choice._tag === "Model" ? chatTemplates
+      : choice._tag === "Off" ? { ...chatTemplates, [modelId]: "off" as const }
+      : { ...chatTemplates, [modelId]: { path: choice.path } },
+  }
+}
+
+export type ReasoningDefaultChoice =
+  | { readonly _tag: "Model" }
+  | { readonly _tag: "Off" }
+  | { readonly _tag: "Effort"; readonly name: string }
+
+export type ReasoningDefaultSetting = {
+  readonly reasoning: ReasoningDefaultChoice
+  readonly thinkingBudgetTokens: Option.Option<number>
+}
+
+/** A model's reasoning default as clients see it: template default when config.json names none. */
+export const configuredReasoningDefault = (
+  config: CustomModelsConfig,
+  modelId: ModelId,
+): ReasoningDefaultSetting => {
+  const setting = Object.entries(config.reasoning).find(([id]) => sameModelId(id, modelId))?.[1]
+  if (setting === undefined) {
+    return { reasoning: { _tag: "Model" }, thinkingBudgetTokens: Option.none() }
+  }
+  const reasoning: ReasoningDefaultChoice = setting.default === "model" ? { _tag: "Model" }
+    : setting.default === "off" ? { _tag: "Off" }
+    : { _tag: "Effort", name: setting.default.effort }
+  return { reasoning, thinkingBudgetTokens: setting.thinkingBudgetTokens }
+}
+
+/** Stores a model's reasoning default; template default is stored by leaving it out. */
+export const withReasoningDefault = (
+  config: CustomModelsConfig,
+  modelId: ModelId,
+  setting: ReasoningDefaultSetting,
+): CustomModelsConfig => {
+  const reasoning = Object.fromEntries(Object.entries(config.reasoning).filter(([id]) => !sameModelId(id, modelId)))
+  const isDefault = setting.reasoning._tag === "Model" && Option.isNone(setting.thinkingBudgetTokens)
+  return {
+    ...config,
+    reasoning: isDefault ? reasoning : {
+      ...reasoning,
+      [modelId]: {
+        default: setting.reasoning._tag === "Model" ? "model"
+          : setting.reasoning._tag === "Off" ? "off"
+          : { effort: setting.reasoning.name },
+        thinkingBudgetTokens: setting.thinkingBudgetTokens,
+      },
+    },
+  }
+}
+
 /** Whether a model is hidden, by its ID with any `local:` label. */
 export const isHidden = (config: CustomModelsConfig, modelId: ModelId): boolean =>
   config.hidden.some((hidden) => sameModelId(hidden, modelId))
@@ -264,7 +377,30 @@ export const withCanonicalReferences = (
     const renamed = canonical(id)
     return Option.isSome(renamed) ? [[renamed.value, tokens] as const] : []
   })
-  return { ...config, hidden, drafters: Object.fromEntries(drafters), contexts: Object.fromEntries(contexts) }
+  const projectors = Object.entries(config.projectors).flatMap(([id, setting]) => {
+    if (setting === undefined) return []
+    const renamed = canonical(id)
+    return Option.isSome(renamed) ? [[renamed.value, setting] as const] : []
+  })
+  const chatTemplates = Object.entries(config.chatTemplates).flatMap(([id, setting]) => {
+    if (setting === undefined) return []
+    const renamed = canonical(id)
+    return Option.isSome(renamed) ? [[renamed.value, setting] as const] : []
+  })
+  const reasoning = Object.entries(config.reasoning).flatMap(([id, setting]) => {
+    if (setting === undefined) return []
+    const renamed = canonical(id)
+    return Option.isSome(renamed) ? [[renamed.value, setting] as const] : []
+  })
+  return {
+    ...config,
+    hidden,
+    drafters: Object.fromEntries(drafters),
+    contexts: Object.fromEntries(contexts),
+    projectors: Object.fromEntries(projectors),
+    chatTemplates: Object.fromEntries(chatTemplates),
+    reasoning: Object.fromEntries(reasoning),
+  }
 }
 
 const isCanonicalModelId = Schema.is(ModelIdSchema)
@@ -288,6 +424,11 @@ export const localModelsConfiguration = (
   added: Object.entries(config.added).flatMap(([modelId, added]): readonly Native.AddedModel[] => {
     if (!isCanonicalModelId(modelId)) return []
     const identity = parseModelId(modelId)
+    // Portable builds never push Hugging Face hub models into the engine inventory.
+    if (isPortableRuntime(process.env) || process.env.MAGNITUDE_DISABLE_HF_HUB === "1"
+      || process.env.MAGNITUDE_DISABLE_HF_HUB === "true") {
+      return []
+    }
     return identity._tag === "HuggingFace" && added !== undefined ? [{
       repository: identity.repositoryId,
       path: identity.artifactSelector,
@@ -311,4 +452,25 @@ export const localModelsConfiguration = (
       ? [{ modelId, context: { _tag: "Fixed", tokens } }]
       : [],
   )),
+  projectors: Option.some(Object.entries(config.projectors).flatMap(([modelId, setting]): readonly Native.ProjectorAttachment[] => {
+    if (!isCanonicalModelId(modelId) || setting === undefined) return []
+    if (setting === "none") return [{ modelId, projector: { _tag: "None" } }]
+    return [{ modelId, projector: { _tag: "Path", path: setting.path } }]
+  })),
+  chatTemplates: Option.some(Object.entries(config.chatTemplates).flatMap(([modelId, setting]): readonly Native.ChatTemplateAttachment[] => {
+    if (!isCanonicalModelId(modelId) || setting === undefined) return []
+    if (setting === "off") return [{ modelId, chatTemplate: { _tag: "Off" } }]
+    return [{ modelId, chatTemplate: { _tag: "Path", path: setting.path } }]
+  })),
+  reasoning: Option.some(Object.entries(config.reasoning).flatMap(([modelId, setting]): readonly Native.ReasoningAttachment[] => {
+    if (setting === undefined || !isCanonicalModelId(modelId)) return []
+    const reasoning = setting.default === "model" ? { _tag: "Model" as const }
+      : setting.default === "off" ? { _tag: "Off" as const }
+      : { _tag: "Effort" as const, name: setting.default.effort }
+    return [{
+      modelId,
+      reasoning,
+      thinkingBudgetTokens: setting.thinkingBudgetTokens,
+    }]
+  })),
 })

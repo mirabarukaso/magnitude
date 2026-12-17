@@ -1269,6 +1269,36 @@ export const ContextChoiceSchema = Schema.Union(
 )
 export type ContextChoice = typeof ContextChoiceSchema.Type
 
+/** Whether to load a model's multimodal projector when one is on disk. */
+export const ProjectorChoiceSchema = Schema.Union(
+  Schema.TaggedStruct("Auto", {}),
+  Schema.TaggedStruct("None", {}),
+  Schema.TaggedStruct("Path", { path: NonEmptyString }),
+)
+export type ProjectorChoice = typeof ProjectorChoiceSchema.Type
+
+/** Whether to use the GGUF chat template, disable it, or an explicit local file. */
+export const ChatTemplateChoiceSchema = Schema.Union(
+  Schema.TaggedStruct("Model", {}),
+  Schema.TaggedStruct("Off", {}),
+  Schema.TaggedStruct("Path", { path: NonEmptyString }),
+)
+export type ChatTemplateChoice = typeof ChatTemplateChoiceSchema.Type
+
+/** Per-model default reasoning when a chat request omits reasoning fields. */
+export const ReasoningDefaultChoiceSchema = Schema.Union(
+  Schema.TaggedStruct("Model", {}),
+  Schema.TaggedStruct("Off", {}),
+  Schema.TaggedStruct("Effort", { name: NonEmptyString }),
+)
+export type ReasoningDefaultChoice = typeof ReasoningDefaultChoiceSchema.Type
+
+export const ReasoningDefaultSettingSchema = Schema.Struct({
+  reasoning: ReasoningDefaultChoiceSchema,
+  thinkingBudgetTokens: Schema.optionalWith(PositiveSafeInteger, { as: "Option", exact: true }),
+})
+export type ReasoningDefaultSetting = typeof ReasoningDefaultSettingSchema.Type
+
 /** How choosing a context rung changes the model's automatic drafter eligibility. */
 export const ContextDrafterEffectSchema = Schema.Union(
   Schema.TaggedStruct("Unlocks", { method: SpeculativeMethodSchema }),
@@ -1348,7 +1378,19 @@ export const LocalModelSchema = Schema.Struct({
   drafterWithheldReason: Schema.optional(DrafterWithheldReasonSchema),
   drafterChoice: DrafterChoiceSchema,
   contextChoice: Schema.optionalWith(ContextChoiceSchema, { default: () => ({ _tag: "Auto" as const }) }),
+  projectorChoice: Schema.optionalWith(ProjectorChoiceSchema, { default: () => ({ _tag: "Auto" as const }) }),
+  chatTemplateChoice: Schema.optionalWith(ChatTemplateChoiceSchema, { default: () => ({ _tag: "Model" as const }) }),
+  reasoningDefault: Schema.optionalWith(ReasoningDefaultChoiceSchema, { default: () => ({ _tag: "Model" as const }) }),
+  thinkingBudgetTokens: Schema.optionalWith(PositiveSafeInteger, { as: "Option", exact: true }),
   recommendedDrafter: Schema.optionalWith(DrafterCandidateSchema, { as: "Option", exact: true }),
+  /** Basename of the primary weights GGUF (e.g. `Qwen3.8-27B-Uncensored-Q6_K.gguf`). */
+  primaryFileName: Schema.optionalWith(NonEmptyString, { as: "Option", exact: true }),
+  /** True when a multimodal projector file is bound or available beside the weights. */
+  hasProjector: Schema.optionalWith(Schema.Boolean, { default: () => false }),
+  /** Absolute path of the effective mmproj when known (Auto discovery or Path). */
+  projectorPath: Schema.optionalWith(NonEmptyString, { as: "Option", exact: true }),
+  /** Absolute path of a Path chat-template override when set. */
+  chatTemplatePath: Schema.optionalWith(NonEmptyString, { as: "Option", exact: true }),
   missingProjectorBytes: Schema.optionalWith(NonNegativeSafeInteger, { as: "Option", exact: true }),
   acquisitionState: LocalModelAcquisitionStateSchema,
   servingState: LocalModelServingStateSchema,

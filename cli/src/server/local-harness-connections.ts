@@ -3,6 +3,7 @@ import { BunContext } from "@effect/platform-bun"
 import { Effect, Layer } from "effect"
 import { join } from "node:path"
 import { harnessCommandExecutor, makeHarnessConnectionService, resolveHarnessConnectionPaths } from "@magnitudedev/harness-connections"
+import { magnitudeHarnessIsolated } from "@magnitudedev/daemon-management/desktop-native"
 import { BunSqliteDriverLayer } from "@magnitudedev/storage/sqlite/bun"
 import { desktopApplication, desktopDataDirectory, desktopIsolatedProfile, desktopServiceOrigin } from "./application"
 import { NoServiceRunning } from "./acn-connection"
@@ -29,8 +30,9 @@ export const localHarnessConnections = Effect.gen(function* () {
   const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
   const executor = yield* harnessCommandExecutor(environment)
   const serviceEndpoint = yield* activeLocalServiceOrigin
+  const confineHarness = desktopIsolatedProfile || magnitudeHarnessIsolated(process.env)
   return yield* makeHarnessConnectionService({
-    paths: yield* resolveHarnessConnectionPaths(desktopIsolatedProfile ? join(desktopDataDirectory, "harness-home") : undefined, environment),
+    paths: yield* resolveHarnessConnectionPaths(confineHarness ? join(desktopDataDirectory, "harness-home") : undefined, environment),
     serviceEndpoint,
   }).pipe(Effect.provideService(CommandExecutor.CommandExecutor, executor))
 }).pipe(Effect.provide(Layer.mergeAll(BunContext.layer, FetchHttpClient.layer, BunSqliteDriverLayer)))

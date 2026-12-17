@@ -35,12 +35,13 @@ use magnitude_service_contracts::models::{
     ModelAssessments, ModelAssessmentsSnapshot, ModelId, ModelInstance, ModelInstanceId,
     ModelInstancesInvalidation, ModelInstancesSnapshot, ModelLoadDevice, ModelLoadPlan,
     ModelLoadStage, ModelOptimizationProgress, ModelOptimizer, ModelPackageId,
-    ModelServingConfiguration, PackageRemover, ServableModelBundle, ServingProfile,
+    ModelServingConfiguration, PackageRemover, ReasoningDefaultChoice, ServableModelBundle,
+    ServingProfile,
 };
 use magnitude_service_contracts::{HardwareDeviceId, InventoryError};
 use magnitude_service_models::{
-    ManagedModelStore, ModelDomainResolver, serving_configuration_fingerprint,
-    servable_model_bundle_key_for_bundle,
+    ManagedModelStore, ModelDomainResolver, servable_model_bundle_key_for_bundle,
+    serving_configuration_fingerprint_with_template,
 };
 use seismic::{BackendName, Devices, ExecutorSelector};
 
@@ -338,8 +339,18 @@ impl ModelInstances {
             return Ok(hidden_serving_target(target, drafter_choice, context_choice));
         }
         let Some(assessments) = self.assessments.get() else {
-            return Ok(target);
+            return Ok(apply_context_choice_profile(
+                target,
+                self.environment
+                    .model_variants
+                    .model_context_choice(&model_id),
+            ));
         };
+        if crate::portable::manual_model_work() {
+            return self
+                .portable_serving_target(assessments.as_ref(), target, model_id)
+                .await;
+        }
         let mut changes = assessments.watch();
         let deadline = tokio::time::Instant::now() + ASSESSMENT_WAIT;
         loop {
@@ -389,6 +400,65 @@ impl ModelInstances {
                         target.model_id
                     )));
                 }
+            }
+        }
+    }
+
+    /// Portable load admission: assess only this model when needed; DoesNotFit warns but allows
+    /// Load with the user's Fixed (or native) profile; Unsupported still refuses.
+    async fn portable_serving_target(
+        &self,
+        assessments: &dyn ModelAssessments,
+        target: ResolvedResidencyTarget,
+        model_id: ModelId,
+    ) -> Result<ResolvedResidencyTarget, InventoryError> {
+        let expected_choice = self
+            .environment
+            .model_variants
+            .model_context_choice(&target.model_id);
+        let snapshot = assessments.snapshot().await?;
+        let verdict = served_profile(
+            &snapshot,
+            &target.model_id,
+            &target.configuration.profile,
+            expected_choice,
+        );
+        let verdict = match verdict {
+            ServedProfile::Assessing => {
+                assessments.assess_one(&target.model_id).await?;
+                let snapshot = assessments.snapshot().await?;
+                served_profile(
+                    &snapshot,
+                    &target.model_id,
+                    &target.configuration.profile,
+                    expected_choice,
+                )
+            }
+            other => other,
+        };
+        match verdict {
+            ServedProfile::Served(profile) => {
+                let (fresh_target, fresh_drafter_choice) = self.target_for(model_id)?;
+                Ok(residency_target(
+                    fresh_target.model_id,
+                    ModelServingConfiguration {
+                        profile,
+                        ..fresh_target.configuration
+                    },
+                    fresh_drafter_choice,
+                ))
+            }
+            ServedProfile::Refused(InventoryError::DoesNotFit(message)) => {
+                tracing::warn!(
+                    model.id = %target.model_id,
+                    %message,
+                    "portable: loading despite DoesNotFit assessment"
+                );
+                Ok(apply_context_choice_profile(target, expected_choice))
+            }
+            ServedProfile::Refused(refusal) => Err(refusal),
+            ServedProfile::Unassessed | ServedProfile::Assessing => {
+                Ok(apply_context_choice_profile(target, expected_choice))
             }
         }
     }
@@ -513,16 +583,16 @@ impl ModelInstances {
                         .environment
                         .model_variants
                         .model_context_choice(&model.model_id);
-                    if matches!(
-                        served_profile(
-                            snapshot,
-                            &model.model_id,
-                            &configuration.profile,
-                            expected_choice,
-                        ),
-                        ServedProfile::Refused(_)
+                    match served_profile(
+                        snapshot,
+                        &model.model_id,
+                        &configuration.profile,
+                        expected_choice,
                     ) {
-                        continue;
+                        ServedProfile::Refused(InventoryError::DoesNotFit(_))
+                            if crate::portable::manual_model_work() => {}
+                        ServedProfile::Refused(_) => continue,
+                        _ => {}
                     }
                 }
             }
@@ -609,6 +679,23 @@ impl ModelInstances {
                 unreachable!("an inference acquisition is granted with a lease")
             }
         }
+    }
+
+    /// Per-model reasoning defaults from the local-models configuration, when set.
+    pub fn reasoning_defaults(
+        &self,
+        model_id: &ModelId,
+    ) -> (ReasoningDefaultChoice, Option<u32>) {
+        let Ok(local) = self.environment.model_variants.local_models_snapshot() else {
+            return (ReasoningDefaultChoice::Model, None);
+        };
+        local
+            .models
+            .into_iter()
+            .chain(local.hidden)
+            .find(|model| &model.model_id == model_id)
+            .map(|model| (model.reasoning_default, model.thinking_budget_tokens))
+            .unwrap_or((ReasoningDefaultChoice::Model, None))
     }
 
     /// Lease exactly the ready instance `instance_id`.
@@ -801,6 +888,27 @@ impl PackageRemover for ModelInstances {
 /// How long a load waits for its model's assessment, which reads only headers.
 pub(super) const ASSESSMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// Apply a Fixed context choice onto the serving profile (clamped to the native ceiling).
+/// Auto leaves the ceiling profile unchanged.
+fn apply_context_choice_profile(
+    mut target: ResolvedResidencyTarget,
+    choice: ContextChoice,
+) -> ResolvedResidencyTarget {
+    let ContextChoice::Fixed { tokens } = choice else {
+        return target;
+    };
+    target.configuration.profile.context_length =
+        tokens.min(target.configuration.profile.context_length);
+    target.configuration_key = serving_configuration_fingerprint_with_template(
+        &servable_model_bundle_key_for_bundle(&target.configuration.bundle),
+        &target.configuration.profile,
+        &target.configuration.chat_template,
+    );
+    // Profile changed: drop the Auto-stable key so residency treats this as a new target.
+    target.stable_auto_key = None;
+    target
+}
+
 /// What the assessment of `model_id` at `profile`, its ceiling, says it serves.
 pub(super) enum ServedProfile {
     /// It fits at this context.
@@ -943,9 +1051,10 @@ fn residency_target(
     drafter_choice: DrafterChoice,
     context_choice: ContextChoice,
 ) -> ResolvedResidencyTarget {
-    let configuration_key = serving_configuration_fingerprint(
+    let configuration_key = serving_configuration_fingerprint_with_template(
         &servable_model_bundle_key_for_bundle(&configuration.bundle),
         &configuration.profile,
+        &configuration.chat_template,
     );
     let auto_drafter = drafter_choice == DrafterChoice::Auto;
     let auto_context = context_choice.is_auto();
@@ -963,7 +1072,11 @@ fn residency_target(
         } else {
             servable_model_bundle_key_for_bundle(&configuration.bundle)
         };
-        let base = serving_configuration_fingerprint(&bundle_key, &configuration.profile);
+        let base = serving_configuration_fingerprint_with_template(
+            &bundle_key,
+            &configuration.profile,
+            &configuration.chat_template,
+        );
         let drafter_tag = if auto_drafter { "da" } else { "de" };
         let context_tag = if auto_context { "ca" } else { "ce" };
         format!("{drafter_tag}:{context_tag}:{base}")
@@ -3821,6 +3934,7 @@ mod tests {
                 package: target_v1.clone(),
             },
             profile: profile_32k.clone(),
+            chat_template: Default::default(),
         };
         let drafted = ModelServingConfiguration {
             bundle: ServableModelBundle::SpeculativeDecoding {
@@ -3831,6 +3945,7 @@ mod tests {
                 method: magnitude_service_contracts::models::SpeculativeMethod::DFlash,
             },
             profile: profile_32k.clone(),
+            chat_template: Default::default(),
         };
 
         let auto_plain = residency_target(
@@ -3917,6 +4032,7 @@ mod tests {
             ModelServingConfiguration {
                 bundle: ServableModelBundle::Standalone { package: target_v2 },
                 profile: profile_32k,
+                chat_template: Default::default(),
             },
             DrafterChoice::Auto,
             ContextChoice::Auto,

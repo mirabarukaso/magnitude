@@ -237,7 +237,7 @@ function Get-DesktopInstallDirectory {
   }
   return Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Magnitude'
 }
-$cliFiles = @('magnitude.exe', 'magnitude-service.exe', 'desktop-host.node', 'magnitude-launcher.exe', 'update-configuration.json', 'update-trust.json')
+$cliFiles = @('magnitude.exe', 'magnitude-service.exe', 'desktop-host.node', 'magnitude-launcher.exe')
 $cliSignedFiles = @('magnitude.exe', 'magnitude-service.exe', 'desktop-host.node', 'magnitude-launcher.exe')
 $script:Staging = $null
 function Get-CliVersion([string]$Executable) {

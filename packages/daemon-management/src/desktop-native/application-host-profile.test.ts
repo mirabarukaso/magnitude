@@ -68,4 +68,16 @@ describe("desktop host profile selection", () => {
     expect(host.desktopDataDirectory).toBe(join(homedir(), ".magnitude-desktop-dev"))
     expect(host.desktopServiceOrigin).toBe("http://127.0.0.1:11101")
   })
+
+  it("places packaged data under MAGNITUDE_HOME without isolating", () => {
+    const root = join(homedir(), "portable-home")
+    vi.stubEnv("MAGNITUDE_HOME", root)
+    vi.stubEnv("MAGNITUDE_DEV_DATA_DIR", undefined)
+    vi.stubEnv("MAGNITUDE_DEV_PORT", undefined)
+    vi.stubEnv("MAGNITUDE_PORT", undefined)
+    const host = makeDesktopApplicationHost(Option.none())
+    expect(host.desktopIsolatedProfile).toBe(false)
+    expect(host.desktopDataDirectory).toBe(join(root, ".magnitude"))
+    expect(host.desktopServiceOrigin).toBe("http://127.0.0.1:10100")
+  })
 })

@@ -91,6 +91,7 @@ export class ServerSettings extends Context.Tag("ServerSettings")<ServerSettings
 export const networkAccessEquals = (a: NetworkAccess, b: NetworkAccess): boolean =>
   a.enabled === b.enabled && a.bind === b.bind && a.requireApiKey === b.requireApiKey
   && a.remoteApp === b.remoteApp
+  && a.anthropicApi === b.anthropicApi
   && Option.getOrNull(a.apiKey) === Option.getOrNull(b.apiKey)
   && Option.getEquivalence<NetworkTls>((x, y) => x.certificate === y.certificate && x.key === y.key)(a.tls, b.tls)
   && a.allowedHosts.length === b.allowedHosts.length && a.allowedHosts.every((host, index) => host === b.allowedHosts[index])
@@ -132,6 +133,12 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
   // The engine receives its initial store at spawn, and swaps live when setModelStorage is called.
   const initialActive = yield* readModelsDirectory.pipe(
     Effect.orElseSucceed(() => Option.none<string>()),
+    Effect.map(configured => {
+      const fromEnv = Option.fromNullable(process.env.MAGNITUDE_MODELS_DIR?.trim()).pipe(
+        Option.filter(value => value.length > 0),
+      )
+      return Option.isSome(fromEnv) ? fromEnv : configured
+    }),
     Effect.flatMap(configured => resolveUsableModelStoreLocation(host.dataDir, configured, installationDir)),
     Effect.provideService(FileSystem.FileSystem, fs),
   )
@@ -147,7 +154,7 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
       Effect.asVoid,
       Effect.mapError(() => new ServerSettingsFailed({ message: "Network access could not be saved. Check access to the Magnitude configuration and try again." })),
     )
-  const networkBase = (current: Option.Option<NetworkAccessConfig>): NetworkAccessConfig => Option.getOrElse(current, () => ({ enabled: false, requireApiKey: true, allowedHosts: [] }))
+  const networkBase = (current: Option.Option<NetworkAccessConfig>): NetworkAccessConfig => Option.getOrElse(current, () => ({ enabled: false, requireApiKey: true, anthropicApi: false, allowedHosts: [] }))
   const poke = (operation: string) => changes.publish({ operation })
   const containerManaged = Option.isSome(host.container)
     ? Effect.fail(new ServerSettingsFailed({ message: "A container keeps network access on with a key. Set the key with MAGNITUDE_NETWORK_KEY and host names with MAGNITUDE_ALLOWED_HOSTS, then recreate the container." }))
@@ -448,8 +455,10 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
       const entries = yield* Effect.forEach(names.filter(name => !name.startsWith(".")), name => {
         const child = join(target, name)
         return fs.stat(child).pipe(
-          Effect.map((info): Option.Option<{ readonly name: string; readonly path: string }> =>
-            info.type === "Directory" ? Option.some({ name, path: child }) : Option.none()),
+          Effect.map((info): Option.Option<{ readonly kind: "dir" | "file"; readonly name: string; readonly path: string }> =>
+            info.type === "Directory" ? Option.some({ kind: "dir", name, path: child })
+              : info.type === "File" ? Option.some({ kind: "file", name, path: child })
+              : Option.none()),
           Effect.orElseSucceed(() => Option.none<never>()),
         )
       }, { concurrency: 16 })
@@ -459,7 +468,8 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
       return {
         path: target,
         parent: target === root ? Option.none() : Option.some(dirname(target)),
-        directories: present.sort(byName),
+        directories: present.filter(entry => entry.kind === "dir").map(({ name, path }) => ({ name, path })).sort(byName),
+        files: present.filter(entry => entry.kind === "file").map(({ name, path }) => ({ name, path })).sort(byName),
       }
     }),
     networkAccess: readNetwork.pipe(
@@ -473,6 +483,7 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
           bind: Option.fromNullable(current.bind),
           requireApiKey: current.requireApiKey,
           remoteApp: current.remoteApp === true,
+          anthropicApi: current.anthropicApi === true,
           apiKey: Option.fromNullable(current.apiKey),
           interfaces,
           port: host.port,
@@ -498,12 +509,14 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
           onSome: value => value._tag === "Address" ? value.address : undefined,
         })
         const remoteApp = Option.getOrElse(change.remoteApp, () => existing.remoteApp)
+        const anthropicApi = Option.getOrElse(change.anthropicApi, () => existing.anthropicApi === true)
         return {
           ...existing,
           enabled,
           bind,
           requireApiKey: Option.getOrElse(change.requireApiKey, () => existing.requireApiKey),
           ...(remoteApp !== undefined ? { remoteApp } : {}),
+          anthropicApi,
           apiKey: existing.apiKey ?? (enabled ? generateApiKey() : undefined),
         }
       }))

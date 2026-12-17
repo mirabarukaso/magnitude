@@ -10,4 +10,5 @@ export * from './types'
 export * from './config'
 export * from './auth'
 
+export * from "./chat"
 export * from "./session"

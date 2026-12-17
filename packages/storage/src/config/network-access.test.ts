@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { admitsRequestHost, authorizesRemoteInference, generateApiKey, isAllowedHostHeader, isLoopbackAddress, LOOPBACK_ONLY, resolveNetworkAccess, type NetworkAccess } from "./network-access"
 
 const enabled = (overrides: Partial<NetworkAccess> = {}): NetworkAccess => ({
-  enabled: true, bind: "0.0.0.0", apiKey: Option.some("mag-secret"), requireApiKey: true, remoteApp: false, allowedHosts: [], tls: Option.none(), warning: Option.none(), ...overrides,
+  enabled: true, bind: "0.0.0.0", apiKey: Option.some("mag-secret"), requireApiKey: true, remoteApp: false, anthropicApi: false, allowedHosts: [], tls: Option.none(), warning: Option.none(), ...overrides,
 })
 
 describe("network access resolution", () => {

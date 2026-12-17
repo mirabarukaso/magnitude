@@ -164,7 +164,7 @@ describe("network access", () => {
   it("generates a key when first enabled and reports that a restart is pending", async () => {
     const settings = await run(fresh(), Effect.gen(function* () {
       const service = yield* ServerSettings
-      yield* service.setNetworkAccess({ enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() })
+      yield* service.setNetworkAccess({ enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() , anthropicApi: Option.none() })
       return yield* service.networkAccess
     }))
     expect(settings.enabled).toBe(true)
@@ -181,7 +181,7 @@ describe("network access", () => {
     const afterToggle = await run(dataDir, Effect.gen(function* () {
       const service = yield* ServerSettings
       const before = yield* service.networkAccess
-      yield* service.setNetworkAccess({ enabled: Option.none(), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.some(true) })
+      yield* service.setNetworkAccess({ enabled: Option.none(), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.some(true) , anthropicApi: Option.none() })
       const after = yield* service.networkAccess
       return { before, after }
     }), active)
@@ -234,7 +234,7 @@ describe("network access", () => {
 
   it("rejects an address that is not an IP address", async () => {
     const result = await run(fresh(), Effect.flatMap(ServerSettings, service => service.setNetworkAccess({
-      enabled: Option.some(true), bind: Option.some({ _tag: "Address", address: "laptop.local" }), requireApiKey: Option.none(), remoteApp: Option.none(),
+      enabled: Option.some(true), bind: Option.some({ _tag: "Address", address: "laptop.local" }), requireApiKey: Option.none(), remoteApp: Option.none(), anthropicApi: Option.none(),
     })).pipe(Effect.either))
     expect(result._tag).toBe("Left")
   })
@@ -245,7 +245,7 @@ describe("network access", () => {
     const [settings, change, regenerate] = await run(fresh(), Effect.gen(function* () {
       const service = yield* ServerSettings
       return [yield* service.networkAccess,
-        yield* service.setNetworkAccess({ enabled: Option.some(false), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() }).pipe(Effect.either),
+        yield* service.setNetworkAccess({ enabled: Option.some(false), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() , anthropicApi: Option.none() }).pipe(Effect.either),
         yield* service.regenerateNetworkApiKey.pipe(Effect.either)] as const
     }), active, container)
     expect(settings).toMatchObject({ enabled: true, requireApiKey: true, remoteApp: true, apiKey: Option.some("a-key-from-the-environment"), pending: false, container: true })
@@ -255,7 +255,7 @@ describe("network access", () => {
   it("replaces the key when regenerated", async () => {
     const [before, after] = await run(fresh(), Effect.gen(function* () {
       const service = yield* ServerSettings
-      yield* service.setNetworkAccess({ enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() })
+      yield* service.setNetworkAccess({ enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none() , anthropicApi: Option.none() })
       const first = yield* service.networkAccess
       yield* service.regenerateNetworkApiKey
       const second = yield* service.networkAccess
@@ -268,7 +268,7 @@ describe("network access", () => {
     const dataDir = fresh()
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ network: { enabled: false, port: 10200 } }))
     await run(dataDir, Effect.flatMap(ServerSettings, service => service.setNetworkAccess({
-      enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none(),
+      enabled: Option.some(true), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none(), anthropicApi: Option.none(),
     })))
     const saved = JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8")) as { network: { enabled: boolean; port?: number } }
     expect(saved.network.enabled).toBe(true)
@@ -299,6 +299,7 @@ describe("directory browsing", () => {
     writeFileSync(join(root, "model.gguf"), "")
     const listing = await run(fresh(), Effect.flatMap(ServerSettings, service => service.browseDirectories(Option.some(root))))
     expect(listing.directories.map(entry => entry.name)).toEqual(["a2", "a10", "b"])
+    expect(listing.files.map(entry => entry.name)).toEqual(["model.gguf"])
     expect(listing.parent).toEqual(Option.some(join(root, "..").replace(/\/$/, "")).pipe(Option.map(path => join(path))))
   })
 

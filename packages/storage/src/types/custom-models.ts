@@ -129,6 +129,34 @@ export const ContextSettingSchema = Schema.Number.pipe(
 )
 export type ContextSetting = typeof ContextSettingSchema.Type
 
+/** Per-model multimodal projector: `"none"` or `{ path }` absolute mmproj; omit for Auto. */
+export const ProjectorSettingSchema = Schema.Union(
+  Schema.Literal("none"),
+  Schema.Struct({ path: AbsolutePathSchema }),
+)
+export type ProjectorSetting = typeof ProjectorSettingSchema.Type
+
+/** Per-model chat template: `"off"` or `{ path }` absolute jinja/txt; omit for Model default. */
+export const ChatTemplateSettingSchema = Schema.Union(
+  Schema.Literal("off"),
+  Schema.Struct({ path: AbsolutePathSchema }),
+)
+export type ChatTemplateSetting = typeof ChatTemplateSettingSchema.Type
+
+/** Per-model reasoning default when a request omits reasoning fields. */
+export const ReasoningSettingSchema = Schema.Struct({
+  default: Schema.Union(
+    Schema.Literal("model"),
+    Schema.Literal("off"),
+    Schema.Struct({ effort: Schema.NonEmptyTrimmedString }),
+  ),
+  thinkingBudgetTokens: Schema.optionalWith(
+    Schema.Number.pipe(Schema.int(), Schema.greaterThanOrEqualTo(1)),
+    { as: "Option", exact: true },
+  ),
+})
+export type ReasoningSetting = typeof ReasoningSettingSchema.Type
+
 /**
  * Every user choice about local models, under `models` in `config.json`.
  */
@@ -139,6 +167,9 @@ export const CustomModelsConfigSchema = Schema.Struct({
   hidden: Schema.optionalWith(validItems(ModelIdOrLegacySchema), { default: () => [] }),
   drafters: Schema.optionalWith(validEntries(ModelIdOrLegacySchema, DrafterSettingSchema), { default: () => ({}) }),
   contexts: Schema.optionalWith(validEntries(ModelIdOrLegacySchema, ContextSettingSchema), { default: () => ({}) }),
+  projectors: Schema.optionalWith(validEntries(ModelIdOrLegacySchema, ProjectorSettingSchema), { default: () => ({}) }),
+  chatTemplates: Schema.optionalWith(validEntries(ModelIdOrLegacySchema, ChatTemplateSettingSchema), { default: () => ({}) }),
+  reasoning: Schema.optionalWith(validEntries(ModelIdOrLegacySchema, ReasoningSettingSchema), { default: () => ({}) }),
 })
 export type CustomModelsConfig = Schema.Schema.Type<typeof CustomModelsConfigSchema>
 

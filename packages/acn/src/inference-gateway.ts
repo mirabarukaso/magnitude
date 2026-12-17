@@ -185,6 +185,27 @@ export const proxyOpenAiInferenceRequest = async (
   return responseFromUpstream(response)
 }
 
+/** llama.cpp-compatible GET /props, answered from the local engine's same-named route. */
+export const proxyLlamaPropsRequest = async (
+  source: Request,
+  icn: InferenceProxyTarget,
+  fetchTarget: InferenceFetch = fetch,
+  signal: AbortSignal = source.signal,
+): Promise<Response> => {
+  const { headers } = forwardedRequest(source.headers, noBody)
+  localAuthorization(headers, icn)
+  const response = await fetchTarget(
+    new URL("/props", icn.origin),
+    {
+      method: "GET",
+      headers,
+      signal,
+      ...localEngineFetch,
+    },
+  )
+  return responseFromUpstream(response)
+}
+
 type RoutingBody = {
   readonly bytes: Uint8Array
   readonly source: string

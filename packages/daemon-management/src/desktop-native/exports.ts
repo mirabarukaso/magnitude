@@ -64,6 +64,19 @@ export {
 
 export { ApplicationRuntime, InstallationLayout, standaloneInstallationRoot, ApplicationProfile, ApplicationRuntimeUnavailable, resolveInstalledApplicationRuntime, resolveApplicationProfile, applicationNativeHostPath, applicationServiceCommand, makeApplicationService } from "./application-bootstrap"
 export {
+  isMagnitudePortable,
+  resolveMagnitudeHome,
+  resolveMagnitudeDataDirectory,
+  resolveMagnitudeCliRoot,
+  resolveMagnitudeModelsDirectory,
+  resolveMagnitudeCacheDirectory,
+  portableServiceEnvironment,
+  magnitudeRunModelWorkFlag,
+  resolveMagnitudeStateOverride,
+  magnitudeProfileIsolated,
+  magnitudeHarnessIsolated,
+} from "./magnitude-paths"
+export {
   PROXY_ENV_KEYS,
   LOOPBACK_NO_PROXY_ENTRIES,
   envValuesCaseInsensitive,

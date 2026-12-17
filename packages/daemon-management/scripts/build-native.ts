@@ -1,9 +1,14 @@
 import { createRequire } from "node:module"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Effect, Schema } from "effect"
+
+const windowsPowerShell = () => {
+  const probe = spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"], { stdio: "ignore" })
+  return probe.error ? "powershell.exe" : "pwsh"
+}
 
 class NativeBuildFailed extends Schema.TaggedError<NativeBuildFailed>()("NativeBuildFailed", {
   message: Schema.String,
@@ -40,7 +45,7 @@ const build = Effect.gen(function* () {
       [resolve(root, "scripts/build-windows-native.ps1"), "-Headers", headers, "-NodeLibrary", library, "-Output", output, "-TargetArchitecture", windowsArch],
       [resolve(root, "scripts/build-windows-cli-launcher.ps1"), "-Output", resolve(output, "..", "magnitude-launcher.exe"), "-TargetArchitecture", windowsArch],
     ]) yield* Effect.async<void, NativeBuildFailed>(resume => {
-      const child = spawn("pwsh", ["-NoProfile", "-File", ...args], { stdio: "inherit" })
+      const child = spawn(windowsPowerShell(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ...args], { stdio: "inherit" })
       child.once("error", error => resume(Effect.fail(new NativeBuildFailed({ message: error.message }))))
       child.once("exit", code => resume(code === 0 ? Effect.void : Effect.fail(new NativeBuildFailed({ message: `Windows native build exited ${code}` }))))
       return Effect.sync(() => { if (child.exitCode === null) child.kill() })

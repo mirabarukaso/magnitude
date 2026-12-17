@@ -25,6 +25,8 @@ export const NetworkAccessConfigSchema = Schema.Struct({
   apiKey: Schema.optional(Schema.NonEmptyTrimmedString),
   requireApiKey: Schema.optionalWith(Schema.Boolean, { default: () => true }),
   remoteApp: Schema.optional(Schema.Boolean),
+  /** When true, serve `/inference/anthropic`. Default off (OpenAI `/inference/v1` is enough). */
+  anthropicApi: Schema.optional(Schema.Boolean),
   allowedHosts: Schema.optionalWith(Schema.Array(Schema.NonEmptyTrimmedString), { default: () => [] }),
   tls: Schema.optional(Schema.Struct({
     certificate: Schema.NonEmptyTrimmedString,

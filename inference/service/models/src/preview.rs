@@ -907,6 +907,22 @@ pub(crate) fn hub_proxy_auth_required() -> InventoryError {
     }
 }
 
+fn huggingface_hub_disabled() -> bool {
+    matches!(
+        std::env::var("MAGNITUDE_PORTABLE")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE")
+    ) || matches!(
+        std::env::var("MAGNITUDE_DISABLE_HF_HUB")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE")
+    )
+}
+
 /// One Hub request, retried on server failures. A rate limit (HTTP 429) is never retried: it
 /// pauses every request to that host for its `Retry-After` (at most a minute), and a request
 /// during a pause fails at once without being sent. Proxy authentication failures (HTTP 407) also
@@ -914,6 +930,12 @@ pub(crate) fn hub_proxy_auth_required() -> InventoryError {
 pub(crate) async fn send_hub_request(
     mut request: impl FnMut() -> reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, InventoryError> {
+    if huggingface_hub_disabled() {
+        return Err(InventoryError::InvalidRequest(
+            "Hugging Face Hub access is disabled in portable Magnitude builds. Use a local model directory."
+                .to_owned(),
+        ));
+    }
     let mut last_failure = None;
     for attempt in 0..HUB_REQUEST_ATTEMPTS {
         let (client, built) = request().build_split();
@@ -4387,6 +4409,7 @@ mod tests {
                     profile: ServingProfile {
                         context_length: 8192,
                     },
+                    chat_template: Default::default(),
                 },
                 display_name: "Llama Test".to_owned(),
                 variant_label: "Q8".to_owned(),

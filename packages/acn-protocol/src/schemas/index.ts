@@ -17,6 +17,8 @@ export * from "./server-settings"
 export * from "./application-owner"
 export * from "./remote-access"
 
+export * from "./chat"
+export * from "./chat-message"
 export * from "./identifier"
 export * from "./model-ids"
 export {

@@ -503,7 +503,7 @@ desktop_installed() {
   esac
 }
 # Files a CLI-only release holds; anything else in the archive is refused.
-cli_files='magnitude magnitude-service desktop-host.node update-configuration.json update-trust.json'
+cli_files='magnitude magnitude-service desktop-host.node'
 cli_optional_files='magnitude-command LICENSE'
 check_cli_files() {
   for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do

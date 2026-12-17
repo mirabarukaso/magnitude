@@ -10,6 +10,7 @@ import { ContextText, LabMark, PlacementBar, RepositoryLink, Speed, cardClass } 
 import { ActiveControlDot, formatSortSummary, LOCAL_SORT_OPTIONS, ModelSortMenu } from "./sort-filter"
 import type { QuantView } from "./view"
 import { FailureDetails } from "../failure-details"
+import { PORTABLE_STRIP_EXPLORE } from "../../portable-strip"
 
 /** A model on this computer, with where it lives and what Magnitude could tell about its source. */
 export interface OwnedModel {
@@ -22,9 +23,24 @@ export interface OwnedModel {
   readonly quant: QuantView
   readonly contextLimit: number | null
   readonly location: string | null
+  /** Basename of the primary GGUF when the installation is resolved. */
+  readonly fileName: string | null
   readonly found: boolean
   readonly drafter: { readonly method: string; readonly sizeBytes: number | null; readonly attached: boolean } | null
   readonly drafterChoosable: boolean
+  /** True when a multimodal projector file is available or was opted out of loading. */
+  readonly projectorAvailable: boolean
+  readonly loadProjector: boolean
+  /** Basename or path label for the effective mmproj when loading. */
+  readonly projectorFileName: string | null
+  /** False when chat template is Off; true for Model / Path. */
+  readonly useChatTemplate: boolean
+  /** `Model default` or template filename when using a template. */
+  readonly chatTemplateLabel: string | null
+  /** True when the model supports reasoning and the user can override its default. */
+  readonly reasoningConfigurable: boolean
+  /** False when the per-model default is Off; true for Model / Effort. */
+  readonly thinkingEnabled: boolean
   readonly searchText: string
   readonly unsupported: string | null
   readonly assessmentFailure: string | null
@@ -159,7 +175,9 @@ function ModelMenu({ model, onChatSettings, onExploreQuants, onHide, onRemove }:
     <Button size="icon-sm" variant="ghost" aria-label="More" onClick={() => setOpen(value => !value)}><DotsThreeIcon className="size-4" /></Button>
     {open && <div className="absolute right-0 top-8 z-20 w-48 rounded-lg border border-slate-200 bg-white p-1 text-[13px] text-slate-800 shadow-lg dark:border-slate-750 dark:bg-slate-850 dark:text-slate-200">
       {onChatSettings && <button type="button" onClick={() => { setOpen(false); onChatSettings() }} className={item}><ChatCircleIcon className="size-3.5" />Chat settings</button>}
-      <button type="button" onClick={() => { setOpen(false); onExploreQuants() }} className={item}><MagnifyingGlassIcon className="size-3.5" />Explore other quants</button>
+      {!PORTABLE_STRIP_EXPLORE && (
+        <button type="button" onClick={() => { setOpen(false); onExploreQuants() }} className={item}><MagnifyingGlassIcon className="size-3.5" />Explore other quants</button>
+      )}
       <button type="button" onClick={() => { setOpen(false); onHide() }} className={item}><EyeSlashIcon className="size-3.5" />Hide model</button>
       {!model.found && <>
         <div className="my-1 border-t border-slate-200 dark:border-slate-750" />
@@ -175,15 +193,21 @@ function QuantLine({ model }: { model: OwnedModel }) {
     {model.quant.bits > 0 && <><span className="font-medium text-slate-700 dark:text-slate-300">{model.quant.bits}-bit</span>{" · "}</>}
     {model.quant.publisher ? `${model.quant.publisher} ` : ""}{model.quant.name}
     {model.quant.servedContext !== null && <> · <ContextText quant={model.quant} limit={model.contextLimit} modelName={model.name} /></>}
+    {model.fileName && <> · <span className="font-mono text-[11px] text-slate-400">{model.fileName}</span></>}
   </span>
 }
 
 /** What opening a model shows: how it runs here, then where it came from and what goes with it. */
-function Details({ model, onDrafter, onContext, onQuickContext }: {
+function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking }: {
   model: OwnedModel
   onDrafter: () => void
   onContext?: () => void
   onQuickContext?: (tokens: number) => void
+  onProjector?: (load: boolean) => void
+  onProjectorChange?: () => void
+  onChatTemplate?: (use: boolean) => void
+  onChatTemplateChange?: () => void
+  onThinking?: (enabled: boolean) => void
 }) {
   const tightFit = !model.quant.fits ? model.quant.tightFitContext : null
   const contextLabel = model.quant.customContext != null
@@ -210,8 +234,9 @@ function Details({ model, onDrafter, onContext, onQuickContext }: {
 
   const rows: readonly (readonly [string, ReactNode])[] = [
     ...(model.activeDevices ? [["GPUs", <span className="text-slate-700 dark:text-slate-300">{model.activeDevices}</span>] as const] : []),
-    ["Source", model.quant.repository ? <span className="inline-flex min-w-0 items-center gap-1 text-slate-700 dark:text-slate-300"><HuggingFaceLogo className="size-3.5" /><RepositoryLink repository={model.quant.repository} /></span> : <span className="text-slate-500">Not matched to a Hugging Face repo</span>],
-    ...(model.location ? [["Location", <span className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-400">{model.location}</span>] as const] : []),
+    ...(!PORTABLE_STRIP_EXPLORE && model.quant.repository ? [["Source", <span className="inline-flex min-w-0 items-center gap-1 text-slate-700 dark:text-slate-300"><HuggingFaceLogo className="size-3.5" /><RepositoryLink repository={model.quant.repository} /></span>] as const] : []),
+    ...(model.location ? [["Location", <span className="min-w-0 truncate font-mono text-[11px] text-slate-600 dark:text-slate-400" title={model.location}>{model.location}</span>] as const] : []),
+    ...(model.fileName ? [["File", <span className="min-w-0 truncate font-mono text-[11px] text-slate-600 dark:text-slate-400" title={model.fileName}>{model.fileName}</span>] as const] : []),
     ...(model.unsupported === null ? [["Context", tightFit ? (
       <span className="inline-flex flex-wrap items-center gap-2 rounded-md border border-orange-200 bg-orange-200/10 px-2.5 py-1 dark:border-orange-700/50 dark:bg-orange-700/10">
         <WarningCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-orange-600 dark:text-orange-400" />
@@ -231,12 +256,62 @@ function Details({ model, onDrafter, onContext, onQuickContext }: {
         {onContext && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onContext() }}>Change…</Button>}
       </span>
     )] as const] : []),
-    ["Drafter", <span className="flex items-center gap-2">
+    ...(model.drafterChoosable || model.drafter !== null ? [["Drafter", <span className="flex items-center gap-2">
       {model.drafter === null ? <span className="text-slate-500">None</span>
         : model.drafter.attached ? <span className="rounded border border-slate-300 px-1.5 text-[11px] font-medium text-slate-600 dark:border-slate-600 dark:text-slate-300">{model.drafter.method}{model.drafter.sizeBytes !== null && ` · ${formatStorageSize(model.drafter.sizeBytes)}`}</span>
         : model.drafterChoosable && <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onDrafter() }}><PlusIcon />Add {model.drafter.method} drafter{model.drafter.sizeBytes !== null && ` · ${formatStorageSize(model.drafter.sizeBytes)}`}</Button>}
       {model.drafterChoosable && (model.drafter === null || model.drafter.attached) && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onDrafter() }}>{model.drafter === null ? "Choose…" : "Change…"}</Button>}
-    </span>],
+    </span>] as const] : []),
+    ...(onProjector ? [["Multimodal", <span className="flex min-w-0 flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          className="size-3.5 rounded border-slate-300"
+          checked={model.loadProjector}
+          onClick={event => event.stopPropagation()}
+          onChange={event => onProjector(event.target.checked)}
+        />
+        <span>Load multimodal projector</span>
+      </label>
+      {model.loadProjector && (
+        <>
+          <span className="min-w-0 truncate font-mono text-[11px] text-slate-500" title={model.projectorFileName ?? undefined}>
+            {model.projectorFileName ?? "Auto"}
+          </span>
+          {onProjectorChange && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onProjectorChange() }}>Change…</Button>}
+        </>
+      )}
+    </span>] as const] : []),
+    ...(onChatTemplate ? [["Template", <span className="flex min-w-0 flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          className="size-3.5 rounded border-slate-300"
+          checked={model.useChatTemplate}
+          onClick={event => event.stopPropagation()}
+          onChange={event => onChatTemplate(event.target.checked)}
+        />
+        <span>Use chat template</span>
+      </label>
+      {model.useChatTemplate && (
+        <>
+          <span className="min-w-0 truncate font-mono text-[11px] text-slate-500" title={model.chatTemplateLabel ?? undefined}>
+            {model.chatTemplateLabel ?? "Model default"}
+          </span>
+          {onChatTemplateChange && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onChatTemplateChange() }}>Change…</Button>}
+        </>
+      )}
+    </span>] as const] : []),
+    ...(model.reasoningConfigurable && onThinking ? [["Thinking", <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+      <input
+        type="checkbox"
+        className="size-3.5 rounded border-slate-300"
+        checked={model.thinkingEnabled}
+        onClick={event => event.stopPropagation()}
+        onChange={event => onThinking(event.target.checked)}
+      />
+      <span>Enable thinking by default</span>
+    </label>] as const] : []),
     ...(model.failure ? [["Last failure", <span className="block min-w-0 flex-1"><span className={model.failure.severity === "info" ? "text-slate-600 dark:text-slate-400" : "text-red-600 dark:text-red-400"}>{model.failure.summary}</span>{model.failure.detail && <FailureDetails text={model.failure.detail} />}</span>] as const] : []),
     ...(model.developer ? [["Developer", <span className="text-slate-700 dark:text-slate-300">{model.developer}{model.license && <span className="text-slate-500"> · {model.license}</span>}</span>] as const] : []),
   ]
@@ -251,8 +326,8 @@ function Details({ model, onDrafter, onContext, onQuickContext }: {
             : model.quant.assessmentStatus === "Unsupported"
               ? "Unsupported on this computer."
               : tightFit ? "Doesn’t fit at 32K context." : "Doesn’t fit on this computer"}</p>}
-    <dl className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-xs">
-      {rows.map(([label, value]) => <Fragment key={label}><dt className="text-slate-500">{label}</dt><dd className="flex min-w-0 items-center">{value}</dd></Fragment>)}
+    <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-xs">
+      {rows.map(([label, value]) => <Fragment key={label}><dt className="shrink-0 text-slate-500">{label}</dt><dd className="flex min-w-0 items-center gap-2">{value}</dd></Fragment>)}
     </dl>
   </div>
 }
@@ -356,7 +431,7 @@ export function ExploreKickoutCard({ onExplore }: { onExplore: () => void }) {
  * The user's visible models: one row each, opened in place, with search and filters for this list only. It is shown
  * only while some model is visible, so "No models match." means the search or filters left none.
  */
-export function YourModels({ models, action, onChatSettings, hasChatSettings, onExploreQuants, onHide, onRemove, onDrafter, onContext, onQuickContext, onOpenFolders, defaultOpen = null }: {
+export function YourModels({ models, action, onChatSettings, hasChatSettings, onExploreQuants, onHide, onRemove, onDrafter, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking, onOpenFolders, defaultOpen = null }: {
   models: readonly OwnedModel[]; action: (model: OwnedModel) => ReactNode; onExploreQuants: (model: OwnedModel) => void
   /** Opens a model's chat settings; offered only where hasChatSettings says chat can use the model. */
   onChatSettings?: (model: OwnedModel) => void
@@ -365,6 +440,11 @@ export function YourModels({ models, action, onChatSettings, hasChatSettings, on
   onRemove: (model: OwnedModel) => void; onDrafter: (model: OwnedModel) => void
   onContext?: (model: OwnedModel) => void
   onQuickContext?: (model: OwnedModel, tokens: number) => void
+  onProjector?: (model: OwnedModel, load: boolean) => void
+  onProjectorChange?: (model: OwnedModel) => void
+  onChatTemplate?: (model: OwnedModel, use: boolean) => void
+  onChatTemplateChange?: (model: OwnedModel) => void
+  onThinking?: (model: OwnedModel, enabled: boolean) => void
   onOpenFolders?: () => void
   defaultOpen?: string | null
 }) {
@@ -421,7 +501,7 @@ export function YourModels({ models, action, onChatSettings, hasChatSettings, on
               onRemove={() => onRemove(model)}
             />
           </div>
-          {isOpen && <div className="px-4 pb-5 pl-[60px] pr-16"><Details model={model} onDrafter={() => onDrafter(model)} onContext={onContext ? () => onContext(model) : undefined} onQuickContext={onQuickContext ? (tokens) => onQuickContext(model, tokens) : undefined} /></div>}
+          {isOpen && <div className="px-4 pb-5 pl-[60px] pr-16"><Details model={model} onDrafter={() => onDrafter(model)} onContext={onContext ? () => onContext(model) : undefined} onQuickContext={onQuickContext ? (tokens) => onQuickContext(model, tokens) : undefined} onProjector={onProjector ? (load) => onProjector(model, load) : undefined} onProjectorChange={onProjectorChange ? () => onProjectorChange(model) : undefined} onChatTemplate={onChatTemplate ? (use) => onChatTemplate(model, use) : undefined} onChatTemplateChange={onChatTemplateChange ? () => onChatTemplateChange(model) : undefined} onThinking={onThinking ? (enabled) => onThinking(model, enabled) : undefined} /></div>}
         </div>
       })}
     </div>

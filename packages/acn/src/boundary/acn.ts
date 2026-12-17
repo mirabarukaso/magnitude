@@ -254,6 +254,28 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
           customModelCommands.setModelContext(modelId, context),
         ),
 
+      SetModelProjector: ({ modelId, projector }) =>
+        observeRpcDefects(
+          "SetModelProjector",
+          customModelCommands.setModelProjector(modelId, projector),
+        ),
+
+      SetModelChatTemplate: ({ modelId, chatTemplate }) =>
+        observeRpcDefects(
+          "SetModelChatTemplate",
+          customModelCommands.setModelChatTemplate(modelId, chatTemplate),
+        ),
+
+      SetModelReasoningDefault: ({ modelId, reasoning, thinkingBudgetTokens }) =>
+        observeRpcDefects(
+          "SetModelReasoningDefault",
+          customModelCommands.setModelReasoningDefault(
+            modelId,
+            reasoning,
+            thinkingBudgetTokens ?? Option.none(),
+          ),
+        ),
+
       HideModel: ({ modelId }) =>
         observeRpcDefects("HideModel", customModelCommands.hide(modelId).pipe(Effect.as({}))),
 

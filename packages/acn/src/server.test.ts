@@ -84,6 +84,17 @@ describe("ACN public HTTP listener", () => {
         expect(request.headers.authorization).toBe("Bearer private-icn")
         return HttpServerResponse.text("inference models")
       }))
+      yield* icn.add("GET", "/props", Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest
+        expect(request.headers.authorization).toBe("Bearer private-icn")
+        return HttpServerResponse.unsafeJson({
+          n_ctx: 8192,
+          total_slots: 1,
+          model_path: "/models/fine-tune.gguf",
+          model: "local:model",
+          default_generation_settings: { n_ctx: 8192 },
+        })
+      }))
       const icnOrigin = loopbackOrigin(yield* listen(icn, 0))
       const publicRouter = yield* HttpLayerRouter.make
       const remote = yield* makeRemoteAccess(LOOPBACK_ONLY)
@@ -94,7 +105,7 @@ describe("ACN public HTTP listener", () => {
       }, remote)
       const origin = loopbackOrigin(yield* listen(publicRouter, 0))
       expect(ACN_PUBLIC_PORT).toBe(10100)
-      expect(yield* (yield* http.get(`${origin}/inference`)).text).toContain("/inference/v1")
+      expect(yield* (yield* http.get(`${origin}/inference`)).text).toContain("/props")
 
       const rpc = (base: string, id: string | undefined, tag = "Ping") => http.execute(
         HttpClientRequest.post(`${base}/rpc`, {
@@ -140,6 +151,17 @@ describe("ACN public HTTP listener", () => {
       expect(models.status).toBe(200)
       expect(yield* models.text).toBe("inference models")
       expect((yield* http.get(`${origin}/inference/api/v1/models`)).status).toBe(404)
+      for (const path of ["/props", "/inference/props"]) {
+        const props = yield* http.get(`${origin}${path}`)
+        expect(props.status).toBe(200)
+        expect(yield* props.json).toEqual({
+          n_ctx: 8192,
+          total_slots: 1,
+          model_path: "/models/fine-tune.gguf",
+          model: "local:model",
+          default_generation_settings: { n_ctx: 8192 },
+        })
+      }
 
       expect((yield* http.post(`${origin}/shutdown`)).status).toBe(404)
       yield* lifecycle.beginStopping({ reason: "administrative" })
@@ -152,7 +174,7 @@ describe("ACN public HTTP listener", () => {
 
 describe("ACN network access", () => {
   const network: NetworkAccess = {
-    enabled: true, bind: "0.0.0.0", apiKey: Option.some("mag-test-key"), requireApiKey: true, remoteApp: false, allowedHosts: ["my-mac.local"], tls: Option.none(), warning: Option.none(),
+    enabled: true, bind: "0.0.0.0", apiKey: Option.some("mag-test-key"), requireApiKey: true, remoteApp: false, anthropicApi: false, allowedHosts: ["my-mac.local"], tls: Option.none(), warning: Option.none(),
   }
   it("keeps loopback callers unchanged and gates remote callers by key, host, and route", async () => {
     const external = externalAddress()

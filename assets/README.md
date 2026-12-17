@@ -1,7 +1,8 @@
 # Shared assets
 
-This directory owns source assets shared across Magnitude products and build targets.
+Source assets used by the portable web UI and related clients.
 
-- `brand/` contains canonical product marks and identity artwork.
-- Client builds import these source files and bundle them into their own output.
-- Documentation-specific artwork remains under `docs/` and does not serve as a runtime dependency.
+- `brand/` — product marks, model-provider and harness logos imported by `web/`
+- `hardware/` — machine/GPU photos and facts used by Settings hardware presentation
+
+Documentation for this branch lives under `docs/portable.md`.

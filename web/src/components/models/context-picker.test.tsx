@@ -55,7 +55,9 @@ describe("context window UI", () => {
     expect(html).toContain("Auto pick")
     expect(html).toContain("Fits in memory")
     expect(html).toContain("DFlash drafter fits")
-    expect(html).toContain("256K need more memory on this computer.")
+    // Portable lists unfitting rungs as selectable with a warning; product hides them.
+    expect(html).toContain("May not fit")
+    expect(html).toContain("256K may need more memory on this computer.")
     expect(html).not.toContain("Below 32K")
     expect(html).not.toContain("Show all")
   })

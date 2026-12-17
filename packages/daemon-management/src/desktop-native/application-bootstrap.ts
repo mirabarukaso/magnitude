@@ -11,6 +11,7 @@ import { previousInstallationUpgrade } from "./previous-installation-live"
 import { checkServicePort, requireServicePort, takeOverServicePort } from "./service-port"
 import { ensureLoopbackNoProxy } from "./proxy-environment"
 import type { ChildOutputMode } from "./child-output"
+import { isMagnitudePortable, magnitudeProfileIsolated, portableServiceEnvironment, resolveMagnitudeDataDirectory } from "./magnitude-paths"
 
 /** `Desktop`: the CLI inside the desktop app. `Standalone`: a CLI-only install, `<root>/cli/<version>/`. */
 export const InstallationLayout = Schema.Literal("Desktop", "Standalone")
@@ -63,9 +64,11 @@ export const resolveApplicationProfile = (options: {
   readonly acceptance: boolean; readonly environment: Environment
 }): ApplicationProfile => {
   const { runtime, environment, acceptance } = options
-  const isolated = acceptance || runtime._tag === "Development" || environment.MAGNITUDE_DEV_DATA_DIR !== undefined
-  const dataDirectory = environment.MAGNITUDE_DEV_DATA_DIR ?? paths(options.platform).join(options.home,
-    acceptance ? ".magnitude-update-acceptance" : runtime._tag === "Installed" ? ".magnitude" : ".magnitude-desktop-dev")
+  const development = runtime._tag === "Development"
+  const isolated = magnitudeProfileIsolated({ acceptance, development, environment })
+  const dataDirectory = resolveMagnitudeDataDirectory({
+    environment, home: options.home, platform: options.platform, acceptance, development,
+  })
   const port = resolveServicePort({ dataDirectory, isolated, acceptance, environment, platform: options.platform })
   return { dataDirectory, isolated, port, endpoint: `http://127.0.0.1:${port}` }
 }
@@ -81,7 +84,11 @@ export const applicationServiceCommand = (options: {
 }): OwnedChildCommand => {
   const { runtime, profile, environment, platform, architecture } = options
   const path = paths(platform)
+  const portable = isMagnitudePortable(environment)
+    ? portableServiceEnvironment(profile.dataDirectory, platform)
+    : {}
   const overrides = {
+    ...portable,
     MAGNITUDE_NATIVE_HOST: applicationNativeHostPath(runtime, platform, architecture),
     ...(runtime._tag === "Installed" || environment.MAGNITUDE_ICN_PATH ? {} : {
       MAGNITUDE_ICN_PATH: path.join(runtime.repository, "inference/target/development/installation.json"),

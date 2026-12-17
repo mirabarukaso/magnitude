@@ -45,7 +45,14 @@ import {
   type ModelId,
   type UnsupportedLocalModel,
 } from "@magnitudedev/sdk"
+import { mkdir, writeFile } from "node:fs/promises"
+import { dirname } from "node:path"
 import { Effect, Option, Schema } from "effect"
+import {
+  magnitudeRunModelWorkFlag,
+  resolveMagnitudeDataDirectory,
+  resolveMagnitudeHome,
+} from "@magnitudedev/daemon-management/desktop-native"
 import { renderDrafterChoices } from "./drafter-output"
 import { downloadFailureText, drafterRepository, modelRepository } from "./hugging-face-access"
 import {
@@ -313,7 +320,10 @@ export const renderModelsList = ({ models, unsupported, hidden, all, showHidden 
   ] : []
   if (listed.length === 0) return ensureTrailingNewline([
     "No local models are on this computer.",
-    "Find one: magnitude models recommend",
+    process.env.MAGNITUDE_PORTABLE === "1" || process.env.MAGNITUDE_PORTABLE === "true"
+      || Boolean(process.env.MAGNITUDE_HOME?.trim())
+      ? "Add a folder: magnitude models folders add <path>"
+      : "Find one: magnitude models recommend",
     "",
     ...footer,
     ...unsupportedSection,
@@ -707,3 +717,44 @@ export const stopInstance = (modelInput?: string, options: JsonOption = {}) => m
         (result: { readonly modelId: ModelId; readonly stopped: boolean }) => result,
       )),
     })
+
+/** Rescan configured model directories; does not start assessment or enrichment. */
+export const refreshModels = (options: JsonOption = {}) => commandEffect({
+  effect: withClient((client) => client.models.refreshCatalog({ providerId: Option.none() }).pipe(
+    Effect.zipRight(readModelsList(client, true)),
+  )),
+  render: (result) => `Refreshed local model inventory.\n${renderModelsListResult(result)}`,
+  json: asJson(options, modelsListResultJson),
+})
+
+/** Request deferred assessment / enrichment (portable manual mode) and refresh the inventory. */
+export const assessModels = (options: JsonOption = {}) => commandEffect({
+  effect: Effect.gen(function* () {
+    const home = resolveMagnitudeHome(process.env, process.env.USERPROFILE ?? process.env.HOME ?? ".")
+    const dataDirectory = resolveMagnitudeDataDirectory({
+      environment: process.env,
+      home,
+      platform: process.platform,
+      acceptance: false,
+      development: false,
+    })
+    const flag = magnitudeRunModelWorkFlag(dataDirectory, process.platform)
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(flag), { recursive: true })
+        await writeFile(flag, `${new Date().toISOString()}\n`, "utf8")
+      },
+      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+    })
+    return yield* withClient((client) => client.models.refreshCatalog({ providerId: Option.none() }).pipe(
+      Effect.zipRight(readModelsList(client, true)),
+      Effect.map((result) => ({ flag, result })),
+    ))
+  }),
+  render: ({ flag, result }) =>
+    `Requested model assessment and enrichment (${flag}).\n${renderModelsListResult(result)}`,
+  json: asJson(options, jsonDocument(
+    Schema.Struct({ flag: Schema.String, initializing: Schema.optional(Schema.Boolean) }),
+    ({ flag }: { readonly flag: string }) => ({ flag }),
+  )),
+})

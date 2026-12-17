@@ -5,11 +5,27 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { isWindows } from './platform'
 
+const nonEmpty = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
+}
+
+/** Extract under the portable data root when set; otherwise `~/.magnitude/bin/ripgrep`. */
+const ripgrepRoot = (): string => {
+  const data = nonEmpty(process.env.MAGNITUDE_DATA_DIR)
+  if (data !== undefined) return join(data, 'bin', 'ripgrep')
+  if (process.env.MAGNITUDE_DEV_DATA_DIR !== undefined) {
+    return join(process.env.MAGNITUDE_DEV_DATA_DIR, 'bin', 'ripgrep')
+  }
+  const home = nonEmpty(process.env.MAGNITUDE_HOME)
+  if (home !== undefined) return join(home, '.magnitude', 'bin', 'ripgrep')
+  return join(homedir(), '.magnitude', 'bin', 'ripgrep')
+}
+
 // Extracted executables are keyed by the embedded payload's digest, not the
 // upstream version: a re-signed rg with the same version must never reuse a
 // previously extracted unsigned copy. Each release therefore owns an immutable
 // file, and an old release still running keeps its own.
-const RIPGREP_DIR = join(homedir(), '.magnitude', 'bin', 'ripgrep')
 
 let cachedPath: string | null = null
 let resolvePromise: Promise<string> | null = null
@@ -43,7 +59,7 @@ async function embeddedPayload(): Promise<Uint8Array> {
 async function extractEmbedded(): Promise<string> {
   const bytes = await embeddedPayload()
   const digest = createHash('sha256').update(bytes).digest('hex')
-  const directory = join(RIPGREP_DIR, digest)
+  const directory = join(ripgrepRoot(), digest)
   const binPath = join(directory, isWindows() ? 'rg.exe' : 'rg')
   if (await Bun.file(binPath).exists()) return binPath
 

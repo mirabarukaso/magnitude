@@ -6,9 +6,9 @@ import { BunContext } from "@effect/platform-bun"
 import { Deferred, Effect, Layer, Option, Ref, Runtime, Schema } from "effect"
 import { BunSqliteDriverLayer } from "@magnitudedev/storage/sqlite/bun"
 import { bundledWindowsNative } from "@magnitudedev/daemon-management/bun"
-import { applicationNativeHostPath, applicationOwnershipHeld, applicationStateDirectory, holdContainerData, makeUnixProcessContinuation, nativeHostLayer, observeApplicationOwner, resolveApplicationProfile,
-  isLegacyServerMarked, NativeHost, resolveInstalledApplicationRuntime, resolveServiceProxyEnvironment, runHeadlessApplication, selectProxyForUrl, servicePortBound, servicePortLingering, servingBlocker, type ApplicationRuntime } from "@magnitudedev/daemon-management/desktop-native"
-import { containerImage } from "@magnitudedev/daemon-management/application-update"
+import { applicationNativeHostPath, applicationOwnershipHeld, applicationStateDirectory, holdContainerData, isMagnitudePortable, makeUnixProcessContinuation, nativeHostLayer, observeApplicationOwner, resolveApplicationProfile,
+  isLegacyServerMarked, NativeHost, resolveInstalledApplicationRuntime, resolveMagnitudeHome, resolveMagnitudeStateOverride, resolveServiceProxyEnvironment, runHeadlessApplication, selectProxyForUrl, servicePortBound, servicePortLingering, servingBlocker, type ApplicationRuntime } from "@magnitudedev/daemon-management/desktop-native"
+import { containerImage, unavailableApplicationUpdate } from "@magnitudedev/daemon-management/application-update"
 import { isDevelopmentBuild } from "../runtime/environment"
 import { CLI_VERSION } from "../version"
 import { announceAvailableUpdates, announceFailedUpdates, idleInstallationSystem, initializeContainerUpdates, initializeServeUpdates, makeAvailableNotice, makeDownloadedNotice, makeIdleInstallation, makeImageNotice, prepareServeStartup } from "../server/serve-updates"
@@ -36,10 +36,11 @@ export const runServe = () => Effect.runPromise(Effect.scoped(Effect.gen(functio
   // A server set up before the CLI-only install is converted by its service's next start; until then nothing serves.
   if (yield* isLegacyServerMarked(process.platform)) return yield* new ServeRefused({ message: "This machine's Magnitude server is being converted into a CLI-only install. "
     + "Its service converts it when it next starts: `sudo systemctl restart magnitude`." })
-  const profile = resolveApplicationProfile({ runtime, home: homedir(), platform: process.platform, acceptance: false, environment: process.env })
+  const home = resolveMagnitudeHome(process.env, homedir())
+  const profile = resolveApplicationProfile({ runtime, home, platform: process.platform, acceptance: false, environment: process.env })
   const container = yield* isContainer(runtime)
   if (container) yield* requireWritableDataDirectory(profile.dataDirectory)
-  const stateDirectory = yield* applicationStateDirectory({ platform: process.platform, dataDirectory: profile.dataDirectory, override: Option.fromNullable(process.env.MAGNITUDE_DESKTOP_STATE_DIR) })
+  const stateDirectory = yield* applicationStateDirectory({ platform: process.platform, dataDirectory: profile.dataDirectory, override: resolveMagnitudeStateOverride(process.env) })
   const addon = applicationNativeHostPath(runtime, process.platform, process.arch)
   if (container) yield* holdContainerData(profile.dataDirectory).pipe(Effect.provide(nativeHostLayer(addon)))
   const ready = yield* Ref.make(false)
@@ -81,7 +82,9 @@ export const runServe = () => Effect.runPromise(Effect.scoped(Effect.gen(functio
     ))
     : Layer.empty
   const availableNotice = yield* makeAvailableNotice(notify, runtime._tag === "Installed" && runtime.layout === "Standalone")
-  const initializeUpdates = (runtime._tag === "Installed" && container
+  const initializeUpdates = isMagnitudePortable(process.env)
+    ? Effect.succeed(unavailableApplicationUpdate("NotInThisBuild", "Portable Magnitude does not check for or download hosted updates."))
+    : (runtime._tag === "Installed" && container
     ? initializeContainerUpdates(runtime, profile, addon, owner, yield* makeImageNotice(notify))
     : initializeServeUpdates(runtime, profile, addon, owner).pipe(Effect.tap(updates => Effect.all([
         announceAvailableUpdates(updates, availableNotice),
@@ -100,7 +103,7 @@ export const runServe = () => Effect.runPromise(Effect.scoped(Effect.gen(functio
    * `magnitude` command in place, which absorption pointed at the desktop's CLI; Windows exits for its launcher,
    * which re-resolves to the desktop. The native module is loaded now, before absorption deletes its folder.
    */
-  const commandLink = join(homedir(), ".magnitude", "bin", "magnitude")
+  const commandLink = join(home, ".magnitude", "bin", "magnitude")
   const continuation = runtime._tag === "Installed" && runtime.layout === "Standalone" && process.platform !== "win32"
     ? yield* makeUnixProcessContinuation(addon).pipe(Effect.option)
     : Option.none()
@@ -137,7 +140,7 @@ export const runServe = () => Effect.runPromise(Effect.scoped(Effect.gen(functio
     onReplacedByDesktop: notify("The desktop app replaced this CLI-only installation. Restarting with its command.").pipe(Effect.zipRight(restartAsDesktop)),
     onBeforeAttempt: Ref.set(ready, false),
     runAttempt: runHeadlessApplication({
-      runtime, profile, stateDirectory, home: homedir(), environment: proxyResolution.environment,
+      runtime, profile, stateDirectory, home, environment: proxyResolution.environment,
       prepareStartup: prepareServeStartup(runtime, profile, stateDirectory).pipe(
         Effect.provide(process.platform === "win32" ? bundledWindowsNative.host : nativeHostLayer(addon))),
       initializeUpdates, ...(container ? { container: { image: containerImage(CLI_VERSION) } } : {}),

@@ -499,3 +499,20 @@ export const HuggingFaceAccountLive: Layer.Layer<
     ),
   })
 }))
+
+const portableHubDisabled = "Hugging Face Hub is removed in portable Magnitude. Use a local model directory."
+
+/** Portable builds expose a signed-out account that refuses every Hub sign-in. */
+export const HuggingFaceAccountDisabled: Layer.Layer<HuggingFaceAccount> = Layer.succeed(
+  HuggingFaceAccount,
+  {
+    account: Effect.succeed({ _tag: "SignedOut" as const, reason: Option.none() }),
+    token: Effect.succeed(Option.none()),
+    tokenChanges: Stream.make(Option.none()),
+    startBrowserSignIn: Effect.fail(signInFailed(portableHubDisabled)),
+    startDeviceSignIn: Effect.fail(signInFailed(portableHubDisabled)),
+    attemptOutcome: () => Effect.succeed({ _tag: "Unknown" as const }),
+    cancelSignIn: () => Effect.void,
+    signOut: Effect.void,
+  },
+)

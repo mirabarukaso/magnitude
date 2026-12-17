@@ -15,7 +15,7 @@ const finished = (version: string) => `✓ Installed the Magnitude CLI ${version
   + "Next: run `magnitude docs` for how to use `magnitude serve` and how to\n"
   + "keep it running in the background at login on macOS, Linux and Windows.\n"
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-const payloadFiles = ["magnitude", "magnitude-service", "desktop-host.node", "magnitude-command", "update-configuration.json", "update-trust.json", "LICENSE"]
+const payloadFiles = ["magnitude", "magnitude-service", "desktop-host.node", "magnitude-command", "LICENSE"]
 
 // The script's own tools run natively; curl serves the offer and archive from files, as a fixed release origin would.
 describe.skipIf(!os || !arch)("CLI-only installation script", () => {

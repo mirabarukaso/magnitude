@@ -23,9 +23,11 @@ use magnitude_service_contracts::models::{
     LocalModelRemoval, LocalModelState, LocalModels, LocalModelsConfiguration, LocalModelsResponse,
     ModelAssessmentSubject, ModelDomainInvalidation, ModelFailure, ModelFileRole, ModelId,
     ModelInstallationOwnership, ModelPackage, ModelPackageId, ModelPackageInstallationOrigin,
-    ModelServingConfiguration, PackageRemover, PackageValidation, ResolvedModelInstallation,
-    ServableModelBundle, ServingProfile, SpeculativeDraftSource, SpeculativeMethod,
-    UnsupportedLocalModel, UnsupportedReason,
+    ChatTemplateChoice, ModelFile, ModelFileId, ModelServingConfiguration, PackageRemover,
+    PackageValidation, ProjectorChoice, ReasoningAttachment, ReasoningDefaultChoice,
+    ResolvedModelInstallation, ServableModelBundle,
+    ServingProfile, SpeculativeDraftSource, SpeculativeMethod, UnsupportedLocalModel,
+    UnsupportedReason,
 };
 use magnitude_service_contracts::{
     ExternalOrigin, HubFile, InventoryError, ModelLocation, ModelSource,
@@ -1068,6 +1070,62 @@ fn custom_profile(installed: &InstalledModelPackage) -> ServingProfile {
     }
 }
 
+/// A package with its projector file omitted so loads stay text-only when the user opts out.
+fn strip_projector_package(mut package: ModelPackage) -> ModelPackage {
+    package
+        .files
+        .retain(|file| file.role != ModelFileRole::Projector);
+    package
+        .relationships
+        .retain(|relationship| {
+            !matches!(
+                relationship,
+                magnitude_service_contracts::models::ModelFileRelationship::ProjectorFor { .. }
+            )
+        });
+    package
+}
+
+/// Bind an explicit mmproj path into the package (replacing any prior projector file).
+fn bind_projector_package(mut package: ModelPackage, path: &std::path::Path) -> ModelPackage {
+    if package.files.iter().any(|file| {
+        file.role == ModelFileRole::Projector
+            && (file.path == path
+                || file.path.file_name().is_some_and(|name| name == path.file_name().unwrap_or_default())
+                || path.ends_with(&file.path))
+    }) {
+        return package;
+    }
+    let weights_id = package.primary_weights().map(|file| file.id.clone());
+    package = strip_projector_package(package);
+    let size_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    let projector_id = ModelFileId(format!(
+        "file_path_{}",
+        path.to_string_lossy()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .take(48)
+            .collect::<String>()
+    ));
+    package.files.push(ModelFile {
+        id: projector_id.clone(),
+        path: path.to_path_buf(),
+        role: ModelFileRole::Projector,
+        size_bytes,
+        tensor_storage_bytes: None,
+        sha256: "0".repeat(64),
+    });
+    if let Some(weights_file_id) = weights_id {
+        package
+            .relationships
+            .push(magnitude_service_contracts::models::ModelFileRelationship::ProjectorFor {
+                projector_file_id: projector_id,
+                weights_file_id,
+            });
+    }
+    package
+}
+
 fn unreadable_failure(occurrence: &Occurrence<'_>) -> String {
     match &occurrence.record.installed.validation {
         PackageValidation::Invalid { failure } | PackageValidation::Unsupported { failure } => {
@@ -1509,22 +1567,31 @@ impl ModelContext<'_> {
         let profile = explore_match
             .map(|definition| definition.configuration.profile.clone())
             .unwrap_or_else(|| custom_profile(installed));
+        let projector_choice = self.projector_choice(&model_id);
+        let chat_template_choice = self.chat_template_choice(&model_id);
+        let reasoning_attachment = self.reasoning_attachment(&model_id);
+        let package = match &projector_choice {
+            ProjectorChoice::Auto => installed.package.clone(),
+            ProjectorChoice::None => strip_projector_package(installed.package.clone()),
+            ProjectorChoice::Path { path } => {
+                bind_projector_package(installed.package.clone(), path)
+            }
+        };
         let speculative = drafter.as_ref().and_then(|drafter| {
             Some((drafter.source.clone()?, drafter.attached.method.clone()?))
         });
         let bundle = match speculative {
             Some((draft_source, method)) => ServableModelBundle::SpeculativeDecoding {
-                target: installed.package.clone(),
+                target: package,
                 draft_source,
                 method,
             },
-            None => ServableModelBundle::Standalone {
-                package: installed.package.clone(),
-            },
+            None => ServableModelBundle::Standalone { package },
         };
         let serving = ModelServingConfiguration {
             bundle,
             profile: profile.clone(),
+            chat_template: chat_template_choice.clone(),
         };
         let mut installation = resolved_installation(installed);
         if matches!(origin, LocalModelOrigin::Added { .. })
@@ -1569,7 +1636,14 @@ impl ModelContext<'_> {
                 })
         };
         let files = file(ModelFileRole::Weights).collect::<Vec<_>>();
-        let projector = file(ModelFileRole::Projector).next();
+        let projector = match &projector_choice {
+            ProjectorChoice::None => None,
+            ProjectorChoice::Path { path } => Some(LocalModelFile {
+                path: path.clone(),
+                size_bytes: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            }),
+            ProjectorChoice::Auto => file(ModelFileRole::Projector).next(),
+        };
         let size_bytes = files
             .iter()
             .chain(projector.iter())
@@ -1632,6 +1706,8 @@ impl ModelContext<'_> {
                 files,
                 size_bytes,
                 projector,
+                projector_choice,
+                chat_template_choice,
                 drafter_pending: drafter_pending && drafter.is_none(),
                 drafter_withheld,
                 drafter_withheld_reason,
@@ -1646,6 +1722,13 @@ impl ModelContext<'_> {
                     .or_else(|| inspected.as_ref().and_then(|known| known.license.clone()))
                     .or_else(|| evidence.license.clone()),
                 profile,
+                reasoning_default: reasoning_attachment
+                    .as_ref()
+                    .map(|attachment| attachment.reasoning.clone())
+                    .unwrap_or_default(),
+                thinking_budget_tokens: reasoning_attachment
+                    .as_ref()
+                    .and_then(|attachment| attachment.thinking_budget_tokens),
                 state,
                 update_commit: None,
             },
@@ -1672,6 +1755,34 @@ impl ModelContext<'_> {
             .iter()
             .find(|attachment| attachment.model_id == *model_id)
             .map_or(ContextChoice::Auto, |attachment| attachment.context)
+    }
+
+    /// The projector choice the configuration makes for a model; none is automatic.
+    fn projector_choice(&self, model_id: &ModelId) -> ProjectorChoice {
+        self.configuration
+            .projectors
+            .iter()
+            .find(|attachment| attachment.model_id == *model_id)
+            .map_or(ProjectorChoice::Auto, |attachment| attachment.projector.clone())
+    }
+
+    /// The chat template choice the configuration makes for a model; none is the GGUF default.
+    fn chat_template_choice(&self, model_id: &ModelId) -> ChatTemplateChoice {
+        self.configuration
+            .chat_templates
+            .iter()
+            .find(|attachment| attachment.model_id == *model_id)
+            .map_or(ChatTemplateChoice::Model, |attachment| {
+                attachment.chat_template.clone()
+            })
+    }
+
+    /// The reasoning default the configuration makes for a model, when set.
+    fn reasoning_attachment(&self, model_id: &ModelId) -> Option<&ReasoningAttachment> {
+        self.configuration
+            .reasoning
+            .iter()
+            .find(|attachment| attachment.model_id == *model_id)
     }
 
     /// An added model whose target is not in the store yet: its row exists from the configuration,
@@ -1755,6 +1866,8 @@ impl ModelContext<'_> {
                     .collect(),
                 size_bytes: 0,
                 projector: None,
+                projector_choice: self.projector_choice(&model_id),
+                chat_template_choice: self.chat_template_choice(&model_id),
                 drafter_pending: drafter.is_none() && choice != DrafterChoice::None,
                 drafter_withheld: false,
                 drafter_withheld_reason: None,
@@ -1769,6 +1882,13 @@ impl ModelContext<'_> {
                         context_length: DEFAULT_EXTERNAL_CONTEXT,
                     }),
                 context_choice: self.context_choice(&model_id),
+                reasoning_default: self
+                    .reasoning_attachment(&model_id)
+                    .map(|attachment| attachment.reasoning.clone())
+                    .unwrap_or_default(),
+                thinking_budget_tokens: self
+                    .reasoning_attachment(&model_id)
+                    .and_then(|attachment| attachment.thinking_budget_tokens),
                 state: LocalModelState::NotInstalled,
                 update_commit: None,
                 legacy_aliases: self
@@ -4164,6 +4284,7 @@ mod tests {
                 profile: ServingProfile {
                     context_length: 4_096,
                 },
+                chat_template: Default::default(),
             },
             display_name: "Model".to_owned(),
             variant_label: "Q4".to_owned(),

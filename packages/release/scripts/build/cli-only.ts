@@ -8,7 +8,6 @@ import { cliOnlyPayloadPaths, type ReleaseHost } from "../../src/targets"
 import { notarizeAppleUnit } from "../apple/distribution"
 import { signAppleCode } from "../apple/signing"
 import type { ArchiveSource } from "./common"
-import { desktopUpdateTrustFiles } from "./desktop"
 import { signWindowsCode } from "./windows-signing"
 
 export class CliOnlyPayloadFailed extends Schema.TaggedError<CliOnlyPayloadFailed>()("CliOnlyPayloadFailed", { message: Schema.String }) {}
@@ -28,8 +27,8 @@ interface PayloadFile {
 }
 
 /**
- * The CLI-only payload's files and where each comes from: the host's built CLI and service, the native
- * helpers the desktop bundles, and the update trust the desktop build generated. The CLI arrives signed;
+ * The CLI-only payload's files and where each comes from: the host's built CLI and service, plus the
+ * native helpers. Hosted-update trust JSON is Desktop-only and is not included. The CLI arrives signed;
  * on macOS everything else native is signed here with the identities the desktop and service use.
  */
 export const cliOnlyPayloadFiles = (host: ReleaseHost, inputs: { readonly cli: string; readonly service: string }): readonly PayloadFile[] => {
@@ -43,8 +42,6 @@ export const cliOnlyPayloadFiles = (host: ReleaseHost, inputs: { readonly cli: s
     platform === "win32"
       ? { path: "magnitude-launcher.exe", source: join(native, "magnitude-launcher.exe"), mode: 0o755, sign: Option.none() }
       : { path: "magnitude-command", source: join(native, "magnitude-command"), mode: 0o755, sign: apple({ identifier: "dev.magnitude.command", profile: "native" }) },
-    { path: "update-configuration.json", source: desktopUpdateTrustFiles.configuration, mode: 0o644, sign: Option.none() },
-    { path: "update-trust.json", source: desktopUpdateTrustFiles.trust, mode: 0o644, sign: Option.none() },
     { path: "LICENSE", source: join(root, "LICENSE"), mode: 0o644, sign: Option.none() },
   ]
 }

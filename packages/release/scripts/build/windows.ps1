@@ -1,7 +1,8 @@
 param(
   [ValidateSet('windows-x64-msvc', 'windows-arm64-msvc')][string]$HostId = 'windows-x64-msvc',
   [Parameter(Mandatory = $true)][string]$CatalogDirectory,
-  [Parameter(Mandatory = $true)][string]$OutputDirectory
+  [Parameter(Mandatory = $true)][string]$OutputDirectory,
+  [switch]$SkipDesktop
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -11,9 +12,27 @@ $toolchainArch = if ($HostId -eq 'windows-arm64-msvc') { 'arm64' } else { 'amd64
 $cmakeRoot = Join-Path $env:VSINSTALLDIR 'Common7\IDE\CommonExtensions\Microsoft\CMake'
 $env:CMAKE_GENERATOR = 'Ninja'
 $env:PATH = "$(Join-Path $cmakeRoot 'CMake\bin');$(Join-Path $cmakeRoot 'Ninja');$env:PATH"
-$env:PATH = "${env:ProgramFiles(x86)}\NSIS;$env:PATH"
-foreach ($tool in @('cmake.exe', 'ninja.exe', 'makensis.exe', 'pwsh.exe', 'node.exe', 'bun.exe', 'cargo.exe')) {
+if (-not $SkipDesktop) {
+  $env:PATH = "${env:ProgramFiles(x86)}\NSIS;$env:PATH"
+}
+# npm's global Bun shim is bun.cmd / bun.ps1; resolve the real bun.exe when needed.
+if (-not (Get-Command bun.exe -ErrorAction SilentlyContinue)) {
+  $npmBun = Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'
+  $userBun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+  if (Test-Path -LiteralPath $npmBun) {
+    $env:PATH = "$(Split-Path -Parent $npmBun);$env:PATH"
+  } elseif (Test-Path -LiteralPath $userBun) {
+    $env:PATH = "$(Split-Path -Parent $userBun);$env:PATH"
+  }
+}
+$requiredTools = @('cmake.exe', 'ninja.exe', 'node.exe', 'bun.exe', 'cargo.exe')
+if (-not $SkipDesktop) { $requiredTools += 'makensis.exe' }
+foreach ($tool in $requiredTools) {
   Get-Command $tool -ErrorAction Stop | Out-Null
+}
+# Prefer PowerShell 7 when present; Windows PowerShell 5.1 is enough for this driver.
+if (-not (Get-Command pwsh.exe -ErrorAction SilentlyContinue) -and -not (Get-Command powershell.exe -ErrorAction SilentlyContinue)) {
+  throw 'PowerShell is required (pwsh.exe or powershell.exe).'
 }
 
 # Node-API headers are a workspace dependency; the matching Windows import library
@@ -41,7 +60,9 @@ try {
   if (Get-Command sccache -ErrorAction SilentlyContinue) {
     try { & sccache --start-server } catch {}
   }
-  & bun.exe (Join-Path $PSScriptRoot 'host.ts') $HostId $CatalogDirectory $OutputDirectory
+  $hostArgs = @((Join-Path $PSScriptRoot 'host.ts'), $HostId, $CatalogDirectory, $OutputDirectory)
+  if ($SkipDesktop) { $hostArgs += '--skip-desktop' }
+  & bun.exe @hostArgs
   if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE." }
 } finally {
   if (Get-Command sccache -ErrorAction SilentlyContinue) {
