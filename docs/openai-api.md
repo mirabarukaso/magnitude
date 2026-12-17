@@ -23,10 +23,13 @@ http://127.0.0.1:<port>/inference/v1
 | Method | Path | Notes |
 |--------|------|--------|
 | `GET` | `/health` | Service health (ACN) |
+| `GET` | `/inference` | Plain-text banner listing inference paths |
 | `GET` | `/props` | llama.cpp-style props (also `/inference/props`) |
-| `GET` | `/` | Plain-text service banner listing these paths |
+| `GET` | `/` | Embedded browser UI (not the API banner) |
 
-Optional (Settings): Anthropic-compatible `/inference/anthropic` — not covered here.
+Optional (Settings): Anthropic-compatible `/inference/anthropic` — local ICN only on this branch; not covered here.
+
+Portable does **not** register cloud Codex / Hermes / Claude Code proxies. Use `/inference/v1` (and optional local Anthropic) against models on this machine.
 
 ---
 
@@ -36,6 +39,7 @@ Optional (Settings): Anthropic-compatible `/inference/anthropic` — not covered
 |--------|-------------------------------------|--------|
 | `GET` | `/models` | Supported |
 | `POST` | `/chat/completions` | Supported (JSON + SSE stream) |
+| `POST` / `GET` | `/responses` | Supported (OpenAI Responses; same local generation path) |
 | `GET` | `/models/{id}` | **Not** implemented |
 | `POST` | `/completions` | **Not** implemented |
 | `POST` | `/embeddings` | **Not** implemented |
@@ -267,10 +271,11 @@ data: [DONE]
 ## Client tips
 
 1. **Base URL** must end at `/inference/v1` (do not append another `/v1`).
-2. Use **`GET /models`** ids as `model` in chat completions.
+2. Use **`GET /models`** ids as `model` in chat completions (or `/responses`).
 3. If a client only reads context from `/props`, call **`GET /props`** (or `/inference/props`).
 4. First Load after a cold start can take longer (hardware measurement + kernel compile); subsequent requests reuse the loaded model.
-5. Assessed DoesNotFit / Unsupported models do not appear in `/models`; Measure / Load them in the UI first if you need them offered.
+5. Assessed **DoesNotFit** / **Unsupported** models are **omitted** from `/models` (even if the UI still allows Load for DoesNotFit). Unassessed Ready models appear provisionally; after Measure, only Fits stays listed with served `context_length`.
+6. Observed decode speed and Drafter / MTP choices are UI / load-config concerns — they are not separate `/models` fields. Speculative decoding may show up in chat `timings.draft_n` / `draft_n_accepted` when used.
 
 ---
 
