@@ -125,7 +125,8 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
   - Changing VRAM/RAM rebuilds assessments → row returns to **Measure**.
   - Progress: serve console `[portable] Measure RPC …` / `assess_one …`; hardware nudge logged too. Copy in `.magnitude/logs/inference.log`.
   - `magnitude models assess` still writes `run-model-work` for the whole-library background pool.
-- **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load.
+- **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load. Assessed DoesNotFit / Unsupported are still **omitted** from `GET /inference/v1/models`.
+- **Drafter / MTP:** Hub-free listing (local / on-disk only). If Load fails with insufficient VRAM while a Drafter is attached, portable may shed the Drafter once and retry Load.
 - **Context:** portable UI and `setModelContext` allow any ladder rung; `fits` is advisory (“May not fit”), not a write lock.
 - **Projector / chat template:** Auto / None / Path (and Off for template); Path uses a local file picker in the browser UI.
 - Useful CLI: `magnitude models refresh` (relist only), `magnitude models assess`, `magnitude models list`.
@@ -153,11 +154,13 @@ http://127.0.0.1:<port>/inference/v1
 | Route | Notes |
 |-------|--------|
 | `GET /health` | Service health |
+| `GET /inference` | Plain-text banner (not `/`) |
 | `GET /inference/v1/models` | Ready local models; Fits served context when assessed, else provisional inventory / Fixed / GGUF max. Assessed DoesNotFit / Unsupported are omitted from this list |
 | `GET /props` and `GET /inference/props` | llama.cpp-style `{ n_ctx, total_slots, model, model_path, default_generation_settings.n_ctx }` |
 | `POST /inference/v1/chat/completions` | Chat completions against a loadable local model (JSON + stream) |
+| `POST` / `GET` `/inference/v1/responses` | OpenAI Responses API (same local generation path) |
 
-Field tips for clients that ignore `context_length` on `/models` and only read `/props` when `/models` fails: prefer `data[].context_length` (or `top_provider.context_length`) when `/models` succeeds, or use `/props` `n_ctx`. Per-model projector / chat-template / thinking defaults apply as configured in the UI.
+Field tips for clients that ignore `context_length` on `/models` and only read `/props` when `/models` fails: prefer `data[].context_length` (or `top_provider.context_length`) when `/models` succeeds, or use `/props` `n_ctx`. Per-model projector / chat-template / thinking defaults apply as configured in the UI. No cloud Codex / Hermes / Claude Code proxies on this branch.
 
 Not implemented: `GET /v1/models/{id}`, `/v1/completions`, `/embeddings`.
 
