@@ -54,13 +54,17 @@ impl ModelDomainResolver {
     /// `catalog-affiliations.json`).
     pub fn explore_snapshot(&self) -> Result<ExploreResponse, InventoryError> {
         // Portable builds keep only local disk models; curated Explore / hub catalogs stay empty.
-        if matches!(
+        let portable = matches!(
             std::env::var("MAGNITUDE_PORTABLE")
                 .ok()
                 .as_deref()
                 .map(str::trim),
             Some("1") | Some("true") | Some("TRUE")
-        ) {
+        ) || std::env::var("MAGNITUDE_HOME")
+            .ok()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        if portable {
             return Ok(ExploreResponse {
                 models: Vec::new(),
                 families: Vec::new(),

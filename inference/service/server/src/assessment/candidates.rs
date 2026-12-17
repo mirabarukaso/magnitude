@@ -2036,6 +2036,17 @@ impl ManagedModelCandidates {
         model_id: &ModelId,
         target: &DrafterTarget,
     ) -> Result<Option<(SpeculativeMethod, Vec<ContextRungAssessment>)>, InventoryError> {
+        // Portable / Hub-disabled: never resolve catalog packages (that dials Hub). Use the
+        // hub-free list only, and never fail context options when the drafter side cannot run.
+        if crate::portable::huggingface_hub_disabled() {
+            return Ok(Box::pin(self.assess_auto_drafter_from_list(
+                environment,
+                target,
+                /* hub_free */ true,
+            ))
+            .await
+            .unwrap_or(None));
+        }
         // When Auto has a recommended/catalog drafter (built-in or separate),
         // evaluate rungs with it too so the picker can show where the drafter fits.
         if let Some(matched) = self.lineage.variant(model_id)
@@ -2058,46 +2069,63 @@ impl ManagedModelCandidates {
                     .await?
                     .map(|(_, rungs)| (method.clone(), rungs)),
             )
-        } else if let Ok(list) = Box::pin(self.drafter_list(
-            target,
-            ContextChoice::Auto,
-            None,
-            true,
-            &InspectionProgress::silent(),
-        ))
-        .await
-            && let Some(best) = list
-                .candidates
-                .into_iter()
-                .find(|candidate| known_to_work(candidate) && is_bound(&candidate.verdict))
-            && let Some(method) = best.method.clone()
-        {
-            let drafter_material = Box::pin(self.candidate_drafter_material(&CandidateDrafter {
-                reference: best.reference.clone(),
-                method: method.clone(),
-            }))
-            .await
-            .ok()
-            .flatten();
-            if best.reference == DrafterReference::Embedded || drafter_material.is_some() {
-                let (prepared, _) = Box::pin(self.prepare_material(
-                    environment,
-                    &target.material,
-                    drafter_material.as_ref(),
-                    engine_method(&method),
-                ))
-                .await?;
-                Ok(
-                    Box::pin(assess_rungs_prepared(prepared, Arc::clone(environment)))
-                        .await?
-                        .map(|(_, rungs)| (method, rungs)),
-                )
-            } else {
-                Ok(None)
-            }
         } else {
-            Ok(None)
+            Box::pin(self.assess_auto_drafter_from_list(environment, target, /* hub_free */ false))
+                .await
         }
+    }
+
+    /// Assess Auto context rungs from the best bound/admitted listed drafter.
+    async fn assess_auto_drafter_from_list(
+        &self,
+        environment: &Arc<AssessmentEnvironment>,
+        target: &DrafterTarget,
+        hub_free: bool,
+    ) -> Result<Option<(SpeculativeMethod, Vec<ContextRungAssessment>)>, InventoryError> {
+        let list = if hub_free {
+            Box::pin(self.drafter_list_hub_free(target, ContextChoice::Auto, None)).await?
+        } else {
+            Box::pin(self.drafter_list(
+                target,
+                ContextChoice::Auto,
+                None,
+                true,
+                &InspectionProgress::silent(),
+            ))
+            .await?
+        };
+        let Some(best) = list
+            .candidates
+            .into_iter()
+            .find(|candidate| known_to_work(candidate) && is_bound(&candidate.verdict))
+        else {
+            return Ok(None);
+        };
+        let Some(method) = best.method.clone() else {
+            return Ok(None);
+        };
+        let drafter_material = Box::pin(self.candidate_drafter_material(&CandidateDrafter {
+            reference: best.reference.clone(),
+            method: method.clone(),
+        }))
+        .await
+        .ok()
+        .flatten();
+        if best.reference != DrafterReference::Embedded && drafter_material.is_none() {
+            return Ok(None);
+        }
+        let (prepared, _) = Box::pin(self.prepare_material(
+            environment,
+            &target.material,
+            drafter_material.as_ref(),
+            engine_method(&method),
+        ))
+        .await?;
+        Ok(
+            Box::pin(assess_rungs_prepared(prepared, Arc::clone(environment)))
+                .await?
+                .map(|(_, rungs)| (method, rungs)),
+        )
     }
 
     /// Evaluate every selectable context rung for a model or Explore/Hugging Face candidate.
@@ -2128,8 +2156,25 @@ impl ManagedModelCandidates {
                 let drafted = match drafter_choice {
                     DrafterChoice::None => None,
                     DrafterChoice::Auto => {
-                        Box::pin(self.assess_auto_drafter_rungs(&environment, &model_id, &target))
-                            .await?
+                        // Drafter-side rung assessment must not take down context options.
+                        // Portable / offline catalog resolve failures become "no drafted rungs".
+                        match Box::pin(self.assess_auto_drafter_rungs(
+                            &environment,
+                            &model_id,
+                            &target,
+                        ))
+                        .await
+                        {
+                            Ok(drafted) => drafted,
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    model.id = %model_id.as_str(),
+                                    "auto drafter context rungs unavailable; returning plain rungs"
+                                );
+                                None
+                            }
+                        }
                     }
                     DrafterChoice::Reference { reference } => {
                         let subject = ModelAssessmentSubject {
@@ -2482,6 +2527,12 @@ impl ManagedModelCandidates {
                     None => None,
                 };
                 return Ok((target, drafter));
+            }
+            if crate::portable::huggingface_hub_disabled() {
+                return Err(InventoryError::InvalidRequest(
+                    "Catalog bundle material is unavailable offline in portable Magnitude."
+                        .to_owned(),
+                ));
             }
             let resolved = self.assessor.resolve_material(bundle.clone()).await?;
             let (target_shards, projector) = resolved_paths(&resolved.target_model)?;
@@ -3894,10 +3945,66 @@ impl ManagedModelCandidates {
         reach: Reach,
     ) -> BoxFuture<'a, Result<DrafterTarget, InventoryError>> {
         if self.lineage.variant(model_id).is_some() {
+            // Portable: catalog resolve dials Hub when release headers are absent. Prefer the
+            // installed custom material so context / drafter listing stay offline.
+            if crate::portable::huggingface_hub_disabled() {
+                return Box::pin(async move {
+                    match Box::pin(self.custom_target(model_id, reach)).await {
+                        Ok(target) => Ok(target),
+                        Err(_) => self.catalog_target_local_only(model_id, reach).await,
+                    }
+                });
+            }
             self.catalog_target(model_id, reach)
         } else {
             self.custom_target(model_id, reach)
         }
+    }
+
+    /// Catalog material from in-memory release headers only — never `resolve_material` / Hub.
+    fn catalog_target_local_only<'a>(
+        &'a self,
+        model_id: &'a ModelId,
+        reach: Reach,
+    ) -> BoxFuture<'a, Result<DrafterTarget, InventoryError>> {
+        Box::pin(async move {
+            let matched = self
+                .lineage
+                .variant(model_id)
+                .ok_or_else(|| InventoryError::NotFound(model_id.as_str().to_owned()))?;
+            let bundle = matched.model.configuration.bundle.clone();
+            let headers = self
+                .assessor
+                .release_catalog()
+                .bundle_headers(&bundle)?
+                .ok_or_else(|| {
+                    InventoryError::InvalidRequest(
+                        "Catalog model material is unavailable offline in portable Magnitude. Use a local model directory."
+                            .to_owned(),
+                    )
+                })?;
+            let target_package = bundle_target(&bundle).clone();
+            let identity = format!("package:{}", target_package.id.0);
+            Ok(DrafterTarget {
+                material: TargetMaterial {
+                    target_shards: headers.target_shards().to_vec(),
+                    projector: headers.projector().map(PathBuf::from),
+                    identity,
+                    headers: BTreeMap::new(),
+                    package: Some(target_package),
+                    _guards: Vec::new(),
+                },
+                repository: None,
+                primary: None,
+                folders: Vec::new(),
+                snapshot: None,
+                downloaded_from: None,
+                lineage: BTreeSet::new(),
+                catalog: Some(model_id.clone()),
+                reach,
+                weights: None,
+            })
+        })
     }
 
     /// A catalog model's target: its release material.
@@ -3925,6 +4032,11 @@ impl ManagedModelCandidates {
                     package: Some(target_package),
                     _guards: Vec::new(),
                 }
+            } else if crate::portable::huggingface_hub_disabled() {
+                return Err(InventoryError::InvalidRequest(
+                    "Catalog model material is unavailable offline in portable Magnitude. Use a local model directory."
+                        .to_owned(),
+                ));
             } else {
                 self.target_material(bundle).await?
             };
@@ -4441,7 +4553,7 @@ impl ManagedModelCandidates {
     ) -> BoxFuture<'a, Result<DrafterList, InventoryError>> {
         Box::pin(async move {
             let environment = self.assessor.environment();
-            let bare = self
+            let bare = match self
                 .assess_in_with_context_share(
                     &environment,
                     &target.material,
@@ -4450,15 +4562,20 @@ impl ManagedModelCandidates {
                     context_choice,
                     false,
                 )
-                .await?;
-            let Some(bare) = bare else {
-                return self.short_circuit_local_drafters(target, other).await;
+                .await
+            {
+                Ok(Some(assessed)) => assessed,
+                Ok(None) | Err(_) => {
+                    return self.short_circuit_local_drafters(target, other).await;
+                }
             };
             if matches!(bare.profile, ModelAssessment::Unsupported { .. }) {
                 return Ok(DrafterList::default());
             }
             let plain = &bare.profile;
-            let own = self
+            // Auto assessment is best-effort: never fail the list (and the Drafter UI) when it
+            // cannot run offline — fall back to plain / header-only embedded MTP.
+            let own = match self
                 .assess_in_with_context_share(
                     &environment,
                     &target.material,
@@ -4467,8 +4584,11 @@ impl ManagedModelCandidates {
                     context_choice,
                     false,
                 )
-                .await?
-                .unwrap_or_else(|| bare.clone());
+                .await
+            {
+                Ok(Some(assessed)) => assessed,
+                Ok(None) | Err(_) => bare.clone(),
+            };
             let mut candidates = self
                 .local_folder_drafters_without_assess(target)
                 .await;

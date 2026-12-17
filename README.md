@@ -2,7 +2,7 @@
 
 Portable Windows **CLI + embedded browser UI** for running local GGUF models. No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub, no cloud provider catalogs / cloud inference gateways. Allowed outbound: non-HF web search (when configured) and **loopback-only** OTLP.
 
-How to build, run, and call the API: **[docs/portable.md](docs/portable.md)** · OpenAI routes: **[docs/openai-api.md](docs/openai-api.md)**.
+How to build, run, and call the API: **[docs/portable.md](docs/portable.md)** · OpenAI routes: **[docs/openai-api.md](docs/openai-api.md)** · Merging / rebasing `main`: **[docs/portable-merge.md](docs/portable-merge.md)** (strip checklist before shipping).
 
 ## vs `main`
 
@@ -53,3 +53,5 @@ How to build, run, and call the API: **[docs/portable.md](docs/portable.md)** ·
 ## Engineering notes
 
 Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs (unchanged English engineering docs).
+
+**Upgrading from `main`:** rebase or merge, then run the strip checklist in [docs/portable-merge.md](docs/portable-merge.md) before the next portable build. Assume Hub / Explore / cloud catalog / remote OTLP / HF UI copy will reappear and cut them again.

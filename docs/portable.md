@@ -167,3 +167,7 @@ Not implemented: `GET /v1/models/{id}`, `/v1/completions`, `/embeddings`.
 ## Diff vs `main`
 
 See the **Removed / Disabled / Added** tables in the [README](../README.md).
+
+## Merging / rebasing upstream
+
+Before every upgrade from `main`, re-run the strip gates so Hub / Explore / cloud / remote OTLP do not come back. Checklist and high-risk regressions (Context / Drafter): **[portable-merge.md](./portable-merge.md)**.
