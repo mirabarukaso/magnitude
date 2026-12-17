@@ -2,7 +2,9 @@
 
 This branch ships a **portable CLI + embedded browser UI** only. There is no Electron Desktop app, no NSIS installer, and no Hugging Face Hub integration. Data and binaries live under a root you choose (`MAGNITUDE_HOME`).
 
-Comparison with `main`: see the root [README](../README.md).
+Comparison with `main`: see the root [README](../README.md). Publishing a fork GitHub Release: [portable-release.md](./portable-release.md).
+
+This document is English only (same as the other portable docs on this branch).
 
 ## What it is
 
@@ -171,3 +173,7 @@ See the **Removed / Disabled / Added** tables in the [README](../README.md).
 ## Merging / rebasing upstream
 
 Before every upgrade from `main`, re-run the strip gates so Hub / Explore / cloud / remote OTLP do not come back. Checklist and high-risk regressions (Context / Drafter): **[portable-merge.md](./portable-merge.md)**.
+
+## Publishing
+
+Fork, default branch, Release notes, checksums, and smoke checks: **[portable-release.md](./portable-release.md)**. File product issues at the [official Magnitude tracker](https://github.com/magnitudedev/magnitude/issues).
