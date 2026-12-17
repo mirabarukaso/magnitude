@@ -8,6 +8,7 @@ import { HuggingFaceAccessActions, HuggingFaceRow, HuggingFaceRowView, type Devi
 import { candidateErrorNotice } from "./candidate-errors"
 import { ErrorNotice } from "./error-notice"
 import { downloadNotice } from "./model-error"
+import { PORTABLE_CLI_UI } from "../portable-strip"
 
 const fake = vi.hoisted(() => {
   const atoms = { account: { atom: "account" }, start: { atom: "start" }, startDevice: { atom: "startDevice" }, cancel: { atom: "cancel" }, signOut: { atom: "signOut" } }
@@ -219,6 +220,14 @@ describe("gated Hugging Face repositories", () => {
   const actions = (error: HuggingFaceAccessRequired, account: Option.Option<HuggingFaceAccount>) => renderToStaticMarkup(
     <ErrorNotice {...candidateErrorNotice(error)} actions={<HuggingFaceAccessActions error={error} account={account} starting={false} onSignIn={() => {}} onRetry={() => {}} />} />)
   it("asks a signed-out user to sign in, with Try again", () => {
+    if (PORTABLE_CLI_UI) {
+      expect(candidateErrorNotice(signIn)).toMatchObject({
+        title: "Hugging Face is unavailable",
+        retryable: false,
+      })
+      expect(JSON.stringify(candidateErrorNotice(signIn))).not.toContain("Sign in to Hugging Face")
+      return
+    }
     expect(candidateErrorNotice(signIn)).toMatchObject({ title: "Sign in to Hugging Face to use this model", retryable: true, access: signIn })
     const html = actions(signIn, Option.some(signedOut))
     expect(html).toContain("Sign in to Hugging Face to use this model")
@@ -228,6 +237,7 @@ describe("gated Hugging Face repositories", () => {
     expect(html).not.toContain("HF_TOKEN")
   })
   it("waits for the browser while signing in, and leaves only Try again once signed in", () => {
+    if (PORTABLE_CLI_UI) return
     const waiting = actions(signIn, Option.some({ _tag: "SigningIn", method: "Browser" }))
     expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>Waiting for the browser…<\/button>/)
     const signedIn = actions(signIn, Option.some({ _tag: "SignedIn", username: "trg", avatarUrl: Option.none() }))
@@ -235,6 +245,13 @@ describe("gated Hugging Face repositories", () => {
     expect(button(signedIn, "Try again")).not.toBeNull()
   })
   it("sends a user who must accept terms to the repository on Hugging Face, with Try again", () => {
+    if (PORTABLE_CLI_UI) {
+      expect(candidateErrorNotice(terms)).toMatchObject({
+        title: "Hugging Face is unavailable",
+        retryable: false,
+      })
+      return
+    }
     const notice = candidateErrorNotice(terms)
     expect(notice).toMatchObject({ title: "Accept this model’s terms on Hugging Face", retryable: true })
     expect(notice.description).toContain("author’s approval")
@@ -244,6 +261,11 @@ describe("gated Hugging Face repositories", () => {
     expect(button(html, "Try again")).not.toBeNull()
   })
   it("words a download refused for access", () => {
+    if (PORTABLE_CLI_UI) {
+      expect(downloadNotice({ _tag: "HuggingFaceAccessRequired", access: "SignIn" }).title).toBe("Hugging Face is unavailable")
+      expect(downloadNotice({ _tag: "HuggingFaceAccessRequired", access: "AcceptTerms" }).title).toBe("Hugging Face is unavailable")
+      return
+    }
     expect(downloadNotice({ _tag: "HuggingFaceAccessRequired", access: "SignIn" }).title).toBe("Sign in to Hugging Face to use this model")
     expect(downloadNotice({ _tag: "HuggingFaceAccessRequired", access: "AcceptTerms" }).title).toBe("Accept this model’s terms on Hugging Face")
   })
