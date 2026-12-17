@@ -1775,7 +1775,6 @@ async fn assess_one_model(
         .model_id
         .parse::<ModelId>()
         .map_err(|error| ApiError::invalid(error.to_string()))?;
-    eprintln!("[portable] Measure requested for {model_id}");
     state
         .model_assessments
         .as_ref()
@@ -1783,7 +1782,6 @@ async fn assess_one_model(
         .assess_one(&model_id)
         .await
         .map_err(ApiError::from_inventory)?;
-    eprintln!("[portable] Measure finished for {model_id}");
     Ok(Json(serde_json::json!({})))
 }
 

@@ -777,7 +777,7 @@ fn memory_shortage_message(store: &seismic::StoreIdentity, shortage: &MemoryShor
             let available = format_memory_size(*available_bytes, false);
             match domain {
                 MemoryShortageDomain::GpuMemory => format!(
-                    "Not enough GPU memory (VRAM) right now. This model needs {required} of GPU memory (VRAM) and {available} is available. Close other apps or services using the GPU, or choose a smaller model."
+                    "Not enough GPU memory (VRAM) right now. This model needs {required} of GPU memory (VRAM) and {available} is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context. Closing other GPU apps may also help."
                 ),
                 MemoryShortageDomain::SystemMemory => format!(
                     "Not enough system memory right now. This model needs {required} of system memory and {available} is available. Quit apps you aren't using, or choose a smaller model."
@@ -1853,6 +1853,24 @@ impl<D: ModelResidencyDriver> ModelResidency<D> {
             Self::notify_progress(waiter, &loading.instance.lifecycle, loading.details.as_ref());
         }
         if lifecycle_changed {
+            let percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+            let stage_label = match stage {
+                ModelLoadStage::Queued => "queued",
+                ModelLoadStage::Preparing => "preparing",
+                ModelLoadStage::Compiling => "compiling kernels",
+                ModelLoadStage::Optimizing => "optimizing kernels",
+                ModelLoadStage::Initializing => "initializing",
+                ModelLoadStage::LoadingWeights => "loading weights",
+                ModelLoadStage::Finalizing => "finalizing",
+            };
+            crate::portable::console_progress(
+                format!("load:{}:{stage_label}", loading.instance.model_id),
+                format!(
+                    "load {}: {stage_label} {percent}%",
+                    loading.instance.model_id
+                ),
+                std::time::Duration::from_millis(750),
+            );
             self.publish_current();
         }
     }
@@ -1873,6 +1891,7 @@ impl<D: ModelResidencyDriver> ModelResidency<D> {
         }
         match result {
             Ok(prepared) => {
+                crate::portable::console(format!("load {}: ready", loading.instance.model_id));
                 let instance = ModelInstance {
                     id: instance_id.clone(),
                     model_id: loading.instance.model_id,
@@ -2525,8 +2544,8 @@ mod tests {
             );
             if expected_domain == MemoryShortageDomain::GpuMemory {
                 assert!(
-                    message.contains("using the GPU"),
-                    "GPU shortage must hint about other GPU apps/services: {message:?}"
+                    message.contains("Drafter") && message.contains("offloaded"),
+                    "GPU shortage must name Drafter/MTP offload limits: {message:?}"
                 );
             }
             assert_eq!(

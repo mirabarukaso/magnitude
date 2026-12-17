@@ -40,7 +40,7 @@ How to build, run, and call the API: **[docs/portable.md](docs/portable.md)**.
 | Build / clean | Incremental: `scripts/build-portable-cli-windows.ps1`; clean: `scripts/clean-portable-windows.ps1` |
 | Publish artifact | `scripts/build-release-portable-windows.ps1` → `release/dist/magnitude-portable-windows-*.zip` (extract-and-run; host tarballs discarded) |
 | Browser UI | Models + Settings + API (no Explore / HF / Desktop update chrome) |
-| On-demand Measure | Unassessed models show **Measure** (not Load); after Measure, **Load**; VRAM/RAM change returns to Measure. Progress on serve console + `.magnitude/logs/inference.log` |
+| On-demand Measure | **Measure** = fast fit check; first **Load** does hardware measurement + kernel compile (one-time). Speed says “After first load” until then. VRAM/RAM change → Measure again. |
 | Local file picks | Projector / chat-template Path choices with browser file picker |
 | OpenAI surface | `/inference/v1` + llama-style `/props`; provisional listing before Fits |
 

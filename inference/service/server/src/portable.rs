@@ -1,6 +1,8 @@
 //! Portable / confined runtime gates for Hugging Face hub traffic and automatic model work.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 fn env_truthy(name: &str) -> bool {
     matches!(
@@ -32,4 +34,50 @@ pub fn run_model_work_requested() -> bool {
     run_model_work_flag()
         .map(|path| path.is_file())
         .unwrap_or(false)
+}
+
+/// Concise progress lines for the portable serve console (`[magnitude] …`).
+pub fn console_enabled() -> bool {
+    env_truthy("MAGNITUDE_PORTABLE") || env_truthy("MAGNITUDE_CONSOLE")
+}
+
+/// One console line for operators. Always uses the `[magnitude]` prefix so ACN can echo only these.
+pub fn console(message: impl AsRef<str>) {
+    if console_enabled() {
+        eprintln!("[magnitude] {}", message.as_ref());
+    }
+}
+
+struct ProgressGate {
+    last_at: Instant,
+    last_key: String,
+}
+
+static PROGRESS: Mutex<Option<ProgressGate>> = Mutex::new(None);
+
+/// Progress that may fire often (load fraction, prefill). Skips duplicates within `min_interval`
+/// unless `key` changed (new stage / new request).
+pub fn console_progress(key: impl AsRef<str>, message: impl AsRef<str>, min_interval: Duration) {
+    if !console_enabled() {
+        return;
+    }
+    let key = key.as_ref();
+    let message = message.as_ref();
+    let Ok(mut guard) = PROGRESS.lock() else {
+        eprintln!("[magnitude] {message}");
+        return;
+    };
+    let now = Instant::now();
+    let emit = match guard.as_ref() {
+        None => true,
+        Some(previous) => previous.last_key != key || now.duration_since(previous.last_at) >= min_interval,
+    };
+    if !emit {
+        return;
+    }
+    *guard = Some(ProgressGate {
+        last_at: now,
+        last_key: key.to_owned(),
+    });
+    eprintln!("[magnitude] {message}");
 }

@@ -352,6 +352,9 @@ fn effective_added_models(
 /// resolver lives: after every configuration or inventory change, and every few minutes so a
 /// result is renewed once it is due. `remover` removes them, as it does every package.
 pub(crate) fn start(resolver: &Arc<ModelDomainResolver>, remover: Arc<dyn PackageRemover>) {
+    if crate::preview::huggingface_hub_disabled() {
+        return;
+    }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };

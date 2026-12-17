@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowRightIcon, CaretDownIcon, CaretRightIcon, ChatCircleIcon, CheckIcon, CubeIcon, DotsThreeIcon, EyeIcon, EyeSlashIcon, FolderOpenIcon, FunnelSimpleIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, ArrowsClockwiseIcon, CaretDownIcon, CaretRightIcon, ChatCircleIcon, CheckIcon, CubeIcon, DotsThreeIcon, EyeIcon, EyeSlashIcon, FolderOpenIcon, FunnelSimpleIcon, MagnifyingGlassIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { filterAndSortModels, formatContext, formatStorageSize, type LocalModelSort, type ModelMetrics } from "@magnitudedev/client-common"
 import { Button } from "../ui/button"
 import { Input } from "../ui/input"
@@ -27,7 +27,12 @@ export interface OwnedModel {
   readonly fileName: string | null
   readonly found: boolean
   readonly drafter: { readonly method: string; readonly sizeBytes: number | null; readonly attached: boolean } | null
+  /** Always true: Change… can pick among local/built-in candidates or a local GGUF path. */
   readonly drafterChoosable: boolean
+  /** Auto can enable a built-in or already-on-disk Bound drafter (no hub download). */
+  readonly drafterSupported: boolean
+  /** Choice is not None; withheld fits count as off. */
+  readonly drafterEnabled: boolean
   /** True when a multimodal projector file is available or was opted out of loading. */
   readonly projectorAvailable: boolean
   readonly loadProjector: boolean
@@ -46,6 +51,11 @@ export interface OwnedModel {
   readonly assessmentFailure: string | null
   /** Portable: true until Measure has produced an Assessed serving state. */
   readonly needsMeasure: boolean
+  /**
+   * Portable: fit is known but standing hardware figures / kernel compile still run on first Load.
+   * Speed stays empty until then — not a permanent “unavailable”.
+   */
+  readonly firstLoadSetup: boolean
   readonly failure: { readonly label: string; readonly summary: string; readonly detail: string | null; readonly severity: "error" | "warning" | "info" } | null
   readonly downloadFailure: string | null
   /** Optional multi-GPU execution summary shown in expanded Details (e.g. "2 GPUs · 50% / 50% · PCIe"). */
@@ -159,12 +169,14 @@ function DeleteModelDialog({ model, open, onOpenChange, onDelete }: {
 }
 
 /**
- * A model's ⋯ menu: its chat settings, other quants of it on Hugging Face, hiding it from model selection
- * without deleting its files, and (for models Magnitude downloaded) deleting its files once confirmed.
+ * A model's ⋯ menu: chat settings, Measure again (portable), optional Explore quants,
+ * hide without deleting, and delete confirmed for downloaded models.
  */
-function ModelMenu({ model, onChatSettings, onExploreQuants, onHide, onRemove }: {
+function ModelMenu({ model, onChatSettings, onAssess, onExploreQuants, onHide, onRemove }: {
   model: OwnedModel
   onChatSettings?: () => void
+  /** Portable: re-run Measure after a Fits / Doesn’t fit verdict (primary row already shows Measure before then). */
+  onAssess?: () => void
   onExploreQuants: () => void
   onHide: () => void
   onRemove: () => void
@@ -177,6 +189,7 @@ function ModelMenu({ model, onChatSettings, onExploreQuants, onHide, onRemove }:
     <Button size="icon-sm" variant="ghost" aria-label="More" onClick={() => setOpen(value => !value)}><DotsThreeIcon className="size-4" /></Button>
     {open && <div className="absolute right-0 top-8 z-20 w-48 rounded-lg border border-slate-200 bg-white p-1 text-[13px] text-slate-800 shadow-lg dark:border-slate-750 dark:bg-slate-850 dark:text-slate-200">
       {onChatSettings && <button type="button" onClick={() => { setOpen(false); onChatSettings() }} className={item}><ChatCircleIcon className="size-3.5" />Chat settings</button>}
+      {onAssess && <button type="button" onClick={() => { setOpen(false); onAssess() }} className={item}><ArrowsClockwiseIcon className="size-3.5" />Measure again</button>}
       {!PORTABLE_STRIP_EXPLORE && (
         <button type="button" onClick={() => { setOpen(false); onExploreQuants() }} className={item}><MagnifyingGlassIcon className="size-3.5" />Explore other quants</button>
       )}
@@ -200,9 +213,10 @@ function QuantLine({ model }: { model: OwnedModel }) {
 }
 
 /** What opening a model shows: how it runs here, then where it came from and what goes with it. */
-function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking }: {
+function Details({ model, onDrafter, onDrafterEnabled, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking }: {
   model: OwnedModel
   onDrafter: () => void
+  onDrafterEnabled?: (enabled: boolean) => void
   onContext?: () => void
   onQuickContext?: (tokens: number) => void
   onProjector?: (load: boolean) => void
@@ -258,12 +272,39 @@ function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onP
         {onContext && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onContext() }}>Change…</Button>}
       </span>
     )] as const] : []),
-    ...(model.drafterChoosable || model.drafter !== null ? [["Drafter", <span className="flex items-center gap-2">
-      {model.drafter === null ? <span className="text-slate-500">None</span>
-        : model.drafter.attached ? <span className="rounded border border-slate-300 px-1.5 text-[11px] font-medium text-slate-600 dark:border-slate-600 dark:text-slate-300">{model.drafter.method}{model.drafter.sizeBytes !== null && ` · ${formatStorageSize(model.drafter.sizeBytes)}`}</span>
-        : model.drafterChoosable && <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onDrafter() }}><PlusIcon />Add {model.drafter.method} drafter{model.drafter.sizeBytes !== null && ` · ${formatStorageSize(model.drafter.sizeBytes)}`}</Button>}
-      {model.drafterChoosable && (model.drafter === null || model.drafter.attached) && <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onDrafter() }}>{model.drafter === null ? "Choose…" : "Change…"}</Button>}
-    </span>] as const] : []),
+    ["Drafter", <span className="flex min-w-0 flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300">
+      <label className={cn("flex items-center gap-2", !model.drafterSupported && !model.drafterEnabled && "text-slate-500")}>
+        <input
+          type="checkbox"
+          className="size-3.5 rounded border-slate-300 disabled:opacity-50"
+          checked={model.drafterEnabled}
+          disabled={!model.drafterSupported && !model.drafterEnabled}
+          title={model.drafterSupported
+            ? "Use speculative decoding with the recommended or selected drafter"
+            : "No built-in drafter on this computer. Choose a local GGUF, or leave off."}
+          onClick={event => event.stopPropagation()}
+          onChange={event => onDrafterEnabled?.(event.target.checked)}
+        />
+        <span>Enable speculative decoding</span>
+      </label>
+      {model.drafterEnabled && model.drafter !== null && (
+        <span className="rounded border border-slate-300 px-1.5 text-[11px] font-medium text-slate-600 dark:border-slate-600 dark:text-slate-300">
+          {model.drafter.method}
+          {!PORTABLE_STRIP_EXPLORE && model.drafter.sizeBytes !== null && ` · ${formatStorageSize(model.drafter.sizeBytes)}`}
+        </span>
+      )}
+      {model.drafterEnabled && model.drafter === null && (
+        <span className="rounded border border-slate-300 px-1.5 text-[11px] font-medium text-slate-600 dark:border-slate-600 dark:text-slate-300">
+          Auto
+        </span>
+      )}
+      {!model.drafterEnabled && (
+        <span className="text-slate-500">{model.drafterSupported ? "Off" : "No built-in drafter"}</span>
+      )}
+      <Button size="xs" variant="ghost" onClick={event => { event.stopPropagation(); onDrafter() }}>
+        {model.drafterEnabled || model.drafter !== null ? "Change…" : "Choose…"}
+      </Button>
+    </span>] as const,
     ...(onProjector ? [["Multimodal", <span className="flex min-w-0 flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300">
       <label className="flex items-center gap-2">
         <input
@@ -324,10 +365,15 @@ function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onP
       : <p className="text-xs text-slate-500">{model.quant.measuring
           ? "Measuring how it runs on your machine…"
           : model.needsMeasure || model.quant.assessmentStatus === "Unassessed"
-            ? "Click Measure to assess this model on your machine (progress prints in the serve console)."
+            ? "Measure checks whether this model fits. The first Load then measures hardware and compiles kernels once for this machine."
             : model.quant.assessmentStatus === "Unsupported"
               ? "Unsupported on this computer."
               : tightFit ? "Doesn’t fit at 32K context." : "Doesn’t fit on this computer"}</p>}
+    {model.firstLoadSetup && (
+      <p className="text-xs text-slate-500">
+        Fit is ready. The first Load measures hardware and compiles kernels (one-time). Decode speed appears after the first generation finishes.
+      </p>
+    )}
     <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-xs">
       {rows.map(([label, value]) => <Fragment key={label}><dt className="shrink-0 text-slate-500">{label}</dt><dd className="flex min-w-0 items-center gap-2">{value}</dd></Fragment>)}
     </dl>
@@ -433,13 +479,16 @@ export function ExploreKickoutCard({ onExplore }: { onExplore: () => void }) {
  * The user's visible models: one row each, opened in place, with search and filters for this list only. It is shown
  * only while some model is visible, so "No models match." means the search or filters left none.
  */
-export function YourModels({ models, action, onChatSettings, hasChatSettings, onExploreQuants, onHide, onRemove, onDrafter, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking, onOpenFolders, defaultOpen = null }: {
+export function YourModels({ models, action, onChatSettings, hasChatSettings, onExploreQuants, onHide, onRemove, onDrafter, onDrafterEnabled, onAssess, onContext, onQuickContext, onProjector, onProjectorChange, onChatTemplate, onChatTemplateChange, onThinking, onOpenFolders, defaultOpen = null }: {
   models: readonly OwnedModel[]; action: (model: OwnedModel) => ReactNode; onExploreQuants: (model: OwnedModel) => void
   /** Opens a model's chat settings; offered only where hasChatSettings says chat can use the model. */
   onChatSettings?: (model: OwnedModel) => void
   hasChatSettings?: (model: OwnedModel) => boolean
   onHide?: (model: OwnedModel) => void
   onRemove: (model: OwnedModel) => void; onDrafter: (model: OwnedModel) => void
+  onDrafterEnabled?: (model: OwnedModel, enabled: boolean) => void
+  /** Portable: Measure again from … after a fit verdict (Fits or Doesn’t fit). */
+  onAssess?: (model: OwnedModel) => void
   onContext?: (model: OwnedModel) => void
   onQuickContext?: (model: OwnedModel, tokens: number) => void
   onProjector?: (model: OwnedModel, load: boolean) => void
@@ -498,12 +547,13 @@ export function YourModels({ models, action, onChatSettings, hasChatSettings, on
             <ModelMenu
               model={model}
               onChatSettings={onChatSettings && hasChatSettings?.(model) ? () => onChatSettings(model) : undefined}
+              onAssess={onAssess && !model.needsMeasure ? () => onAssess(model) : undefined}
               onExploreQuants={() => onExploreQuants(model)}
               onHide={() => (onHide ?? onRemove)(model)}
               onRemove={() => onRemove(model)}
             />
           </div>
-          {isOpen && <div className="px-4 pb-5 pl-[60px] pr-16"><Details model={model} onDrafter={() => onDrafter(model)} onContext={onContext ? () => onContext(model) : undefined} onQuickContext={onQuickContext ? (tokens) => onQuickContext(model, tokens) : undefined} onProjector={onProjector ? (load) => onProjector(model, load) : undefined} onProjectorChange={onProjectorChange ? () => onProjectorChange(model) : undefined} onChatTemplate={onChatTemplate ? (use) => onChatTemplate(model, use) : undefined} onChatTemplateChange={onChatTemplateChange ? () => onChatTemplateChange(model) : undefined} onThinking={onThinking ? (enabled) => onThinking(model, enabled) : undefined} /></div>}
+          {isOpen && <div className="px-4 pb-5 pl-[60px] pr-16"><Details model={model} onDrafter={() => onDrafter(model)} onDrafterEnabled={onDrafterEnabled ? (enabled) => onDrafterEnabled(model, enabled) : undefined} onContext={onContext ? () => onContext(model) : undefined} onQuickContext={onQuickContext ? (tokens) => onQuickContext(model, tokens) : undefined} onProjector={onProjector ? (load) => onProjector(model, load) : undefined} onProjectorChange={onProjectorChange ? () => onProjectorChange(model) : undefined} onChatTemplate={onChatTemplate ? (use) => onChatTemplate(model, use) : undefined} onChatTemplateChange={onChatTemplateChange ? () => onChatTemplateChange(model) : undefined} onThinking={onThinking ? (enabled) => onThinking(model, enabled) : undefined} /></div>}
         </div>
       })}
     </div>

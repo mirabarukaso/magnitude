@@ -480,6 +480,9 @@ export const makeCustomModelCommandsLive = (
 
   const inspect = (reference: string) => Stream.unwrap(Effect.gen(function* () {
     const parsed = yield* parse(reference)
+    if (parsed._tag === "HuggingFace" && isPortableRuntime(process.env)) {
+      return yield* Effect.fail(portableHubUnavailable())
+    }
     const snapshot = yield* assessmentsSnapshot
     return icn.inspectWithProgress(parsed._tag === "HuggingFace"
       ? { _tag: "HuggingFace", repository: parsed.repository, revision: parsed.revision }
@@ -549,6 +552,14 @@ export const makeCustomModelCommandsLive = (
   })
 
   const listNativeDrafterCandidates = (target: DrafterTarget, other: Option.Option<string>) => Effect.gen(function* () {
+    if (isPortableRuntime(process.env) && Option.isSome(other)) {
+      const absolute = (() => {
+        try { return isAbsolute(other.value) } catch { return false }
+      })()
+      if (!absolute) {
+        return yield* portableHubUnavailable()
+      }
+    }
     const { request } = yield* nativeTarget(target)
     const label = Option.getOrElse(other, () => target._tag === "Model" ? target.modelId : target.files[0])
     const entered = Option.map(other, (input) => drafterInput(input, locations.environment))
@@ -576,6 +587,10 @@ export const makeCustomModelCommandsLive = (
     if (Option.isNone(pinned)) return candidates
     const listed = new Set(candidates.map(({ reference }) => drafterReferenceKey(reference)))
     if (listed.has(drafterReferenceKey(pinned.value))) return candidates
+    // Portable: never re-list a Hugging Face pin (would dial the Hub). Embedded/Local only.
+    if (isPortableRuntime(process.env) && pinned.value._tag === "HuggingFace") {
+      return candidates
+    }
     const entered = yield* Option.match(otherReference(pinned.value), {
       onNone: () => Effect.succeed(Option.none<DrafterCandidate>()),
       onSome: (input) => listNativeDrafterCandidates(target, Option.some(input)).pipe(
@@ -1307,6 +1322,7 @@ export const makeCustomModelCommandsLive = (
       const targetMissing = isAdded
         && Option.match(acquisition, { onNone: () => true, onSome: (tag) => tag === "NotInstalled" || tag === "InstallFailed" })
       if (targetMissing) {
+        if (isPortableRuntime(process.env)) return yield* portableHubUnavailable()
         return Option.isSome(yield* downloads.start(modelId, Option.none())) ? { outcome: "Installing" as const } : current
       }
       const updateCommit = Option.flatMap(Option.fromNullable(sourceState.localModels.find(({ id }) => id === modelId)),
@@ -1314,6 +1330,7 @@ export const makeCustomModelCommandsLive = (
       if (isAdded
         && Option.isSome(updateCommit)
         && Option.exists(acquisition, (tag) => tag === "UpdateAvailable" || tag === "UpdateFailed")) {
+        if (isPortableRuntime(process.env)) return yield* portableHubUnavailable()
         yield* downloads.start(modelId, Option.some("Update"))
         return { outcome: "Updating" as const }
       }
@@ -1340,10 +1357,16 @@ export const makeCustomModelCommandsLive = (
         : commandFailed("sync")(cause as GeneratedClientError<unknown> | ModelCandidateError),
     )),
 
-    downloadPart: (modelId, part) => downloads.start(modelId, Option.some(part)).pipe(
-      Effect.map((download) => ({ started: Option.isSome(download) })),
-      Effect.mapError(commandFailed("download_part")),
-    ),
+    downloadPart: (modelId, part) => isPortableRuntime(process.env)
+      ? Effect.fail(commandFailed("download_part")(new ModelSourceUnavailable({
+          reason: "Unavailable",
+          message: "Hugging Face Hub is removed in portable Magnitude. Use a local model directory.",
+          retryable: false,
+        })))
+      : downloads.start(modelId, Option.some(part)).pipe(
+        Effect.map((download) => ({ started: Option.isSome(download) })),
+        Effect.mapError(commandFailed("download_part")),
+      ),
 
     cancelSync: (modelId) => Effect.gen(function* () {
       const { config, related } = yield* modelAcquisition(modelId).pipe(Effect.mapError(commandFailed("cancel")))

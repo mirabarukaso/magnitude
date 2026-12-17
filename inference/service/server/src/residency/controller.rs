@@ -241,6 +241,12 @@ pub struct ModelInstances {
 }
 
 impl ModelInstances {
+    /// Wake the standing measurement job (portable Measure): so hardware figures can finish
+    /// before the user clicks Load, without Load having to discover Unmeasured prices first.
+    pub fn nudge_standing_measurement(&self) {
+        self.environment.device.requested();
+    }
+
     /// Start the residency actor and the resident-worker supervisor.
     pub fn start(environment: ResidencyEnvironment) -> Self {
         Self::start_with_revision(environment, 0)
@@ -2093,9 +2099,10 @@ impl EngineResidency {
                 )));
             }
         };
-        let effective_configuration_key = serving_configuration_fingerprint(
+        let effective_configuration_key = serving_configuration_fingerprint_with_template(
             &servable_model_bundle_key_for_bundle(&live.configuration.bundle),
             &live.configuration.profile,
+            &live.configuration.chat_template,
         );
         let updated_target = ResolvedResidencyTarget {
             model_id: model_id.clone(),
@@ -2138,6 +2145,23 @@ impl EngineResidency {
                 .model_context_choice(&model_id);
             let auto_drafter = drafter_choice == DrafterChoice::Auto;
             let resolved = Arc::new(environment.configurations.resolve(&configuration).await?);
+
+            // Spec: wait for standing figures first *without* the device. Preempting the
+            // measurement job before prices exist forces it to restart and leaves Load stuck on
+            // Queued ("Waiting for memory") until that long job finishes again.
+            if environment.measurement.borrow().measurements.stage()
+                == crate::assessment::measurement::Stage::Unmeasured
+            {
+                tracing::info!(
+                    "load defers for standing figures before taking the device (measurement still Unmeasured)"
+                );
+                settle_prices(
+                    &environment.device,
+                    &environment.measurement,
+                    self.defer_unpriced(instance_id, &resolved.configuration),
+                )
+                .await?;
+            }
 
             let ((worker, connection, effective_resolved, effective_preview), _initial_live, _device) = run_priced(
                 || {
@@ -2199,11 +2223,12 @@ impl EngineResidency {
                         let mut active_stable_auto_key = original_stable_auto_key;
                         let mut ladder_root = root_configuration;
                         if initial_live.adapted {
-                            let configuration_key = serving_configuration_fingerprint(
+                            let configuration_key = serving_configuration_fingerprint_with_template(
                                 &servable_model_bundle_key_for_bundle(
                                     &initial_live.configuration.bundle,
                                 ),
                                 &initial_live.configuration.profile,
+                                &initial_live.configuration.chat_template,
                             );
                             driver.client.notifier().send(
                                 ResidencyNotification::LoadConfigurationUpdated {
@@ -2356,11 +2381,12 @@ impl EngineResidency {
                                             );
                                             if recovered.configuration != effective_configuration {
                                                 let configuration_key =
-                                                    serving_configuration_fingerprint(
+                                                    serving_configuration_fingerprint_with_template(
                                                         &servable_model_bundle_key_for_bundle(
                                                             &recovered.configuration.bundle,
                                                         ),
                                                         &recovered.configuration.profile,
+                                                        &recovered.configuration.chat_template,
                                                     );
                                                 driver.client.notifier().send(
                                                     ResidencyNotification::LoadConfigurationUpdated {

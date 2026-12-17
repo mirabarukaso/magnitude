@@ -216,22 +216,45 @@ const fileNameOf = (model: LocalModel): string | null => {
   return null
 }
 
-const localDrafterChoosable = (model: LocalModel): boolean => {
-  if (!PORTABLE_CLI_UI) return true
-  if (Option.exists(model.drafter, drafter => drafter.availability._tag === "Present")) return true
+/** Built-in / already-on-disk drafter that Auto can enable without a hub download. */
+const localDrafterSupported = (model: LocalModel): boolean => {
+  if (model.drafterWithheld) return false
+  if (Option.exists(
+    model.drafter,
+    drafter => drafter.availability._tag === "Present" && drafter.verdict._tag === "Bound",
+  )) {
+    return true
+  }
   return Option.exists(
     model.recommendedDrafter,
-    candidate => candidate.onThisComputer
-      || candidate.reference._tag === "Embedded"
-      || candidate.reference._tag === "Local",
+    candidate => (
+      candidate.reference._tag === "Embedded"
+      || candidate.reference._tag === "Local"
+      || candidate.onThisComputer
+    ) && candidate.verdict._tag === "Bound",
   )
 }
 
 const drafterOf = (model: LocalModel): OwnedModel["drafter"] => {
   const attached = Option.getOrNull(model.drafter)
-  if (attached) return { method: attached.verdict._tag === "Bound" ? methodName[attached.verdict.method._tag] : attached.label, sizeBytes: attached.sizeBytes, attached: true }
+  if (attached) {
+    return {
+      method: attached.verdict._tag === "Bound" ? methodName[attached.verdict.method._tag] : attached.label,
+      sizeBytes: attached.sizeBytes,
+      attached: true,
+    }
+  }
   const recommended = Option.getOrNull(model.recommendedDrafter)
-  if (recommended) return { method: Option.match(recommended.method, { onNone: () => recommended.label, onSome: method => methodName[method._tag] }), sizeBytes: recommended.sizeBytes, attached: false }
+  if (recommended) {
+    return {
+      method: Option.match(recommended.method, {
+        onNone: () => recommended.label,
+        onSome: method => methodName[method._tag],
+      }),
+      sizeBytes: recommended.sizeBytes,
+      attached: false,
+    }
+  }
   if (model.drafterChoice._tag === "None" || model.drafterWithheld) return null
   return Option.match(Option.flatMap(model.explore, explore => explore.drafter), {
     onNone: () => null,
@@ -245,11 +268,12 @@ const isActiveResidency = (residency: ModelResidency | undefined) =>
 /** How the model last failed, from a rejected Load click or residency failure, with any diagnostic report kept for Details. */
 const failureOf = (model: LocalModel, commandStatus?: LocalModelCommandStatus): OwnedModel["failure"] => {
   const residency = Option.getOrUndefined(localModelResidency(model))
-  if (isActiveResidency(residency)) return null
   const loadFailure = commandStatus?.failures.find(failure => failure.operation === "load")
   if (loadFailure) {
     const notice = modelCommandNotice(loadFailure)
     const severity = notice.severity ?? "error"
+    // Info notices (e.g. Drafter shed after VRAM shortfall) stay visible while Running.
+    if (isActiveResidency(residency) && severity !== "info") return null
     return {
       label: severity === "info" ? notice.title : "Couldn’t load",
       summary: notice.description ? `${notice.title}. ${notice.description}` : notice.title,
@@ -257,6 +281,7 @@ const failureOf = (model: LocalModel, commandStatus?: LocalModelCommandStatus): 
       severity,
     }
   }
+  if (isActiveResidency(residency)) return null
   return residency?._tag === "Failed"
     ? { label: modelFailureLabel(residency.failure), summary: describeModelLoadFailure(residency.failure), detail: residency.failure.message || null, severity: "error" }
     : null
@@ -290,10 +315,11 @@ export const ownedModel = (
     location: locationOf(model),
     fileName: fileNameOf(model),
     found: Option.exists(model.origin, origin => origin._tag === "Found"),
-    drafter: PORTABLE_CLI_UI && !localDrafterChoosable(model) && Option.isNone(model.drafter)
-      ? null
-      : drafterOf(model),
-    drafterChoosable: localDrafterChoosable(model),
+    drafter: drafterOf(model),
+    // Always allow Change… (including a manual local GGUF). Enable only when Auto has a local/built-in Bound candidate.
+    drafterChoosable: true,
+    drafterSupported: localDrafterSupported(model),
+    drafterEnabled: model.drafterChoice._tag !== "None" && !model.drafterWithheld,
     // Always offer the mmproj toggle in Details; None is a no-op when no projector file exists.
     projectorAvailable: true,
     loadProjector: model.projectorChoice._tag !== "None",
@@ -322,6 +348,10 @@ export const ownedModel = (
     unsupported: unsupportedOf(assessment),
     assessmentFailure: model.servingState._tag === "Failed" ? (model.servingState.failure.message || "Couldn’t check how this model runs") : null,
     needsMeasure: PORTABLE_CLI_UI && model.servingState._tag !== "Assessed",
+    firstLoadSetup: PORTABLE_CLI_UI
+      && model.servingState._tag === "Assessed"
+      && quant.fits
+      && quant.speed === null,
     failure: failureOf(model, commandStatus),
     downloadFailure: model.acquisitionState._tag === "InstallFailed" || model.acquisitionState._tag === "UpdateFailed" ? modelDownloadFailureMessage(model.acquisitionState.failure) : null,
     activeDevices: activeDevicesLabel(model),

@@ -4,6 +4,7 @@ import { Context, DateTime, Effect, Layer, Option, Schema, Stream } from "effect
 import { canonicalLocalModelId, decodeRate, type LocalModel, type ModelId, ServingModelId, ServingUsageRequest, ServingUsageSnapshot } from "@magnitudedev/acn-protocol"
 import { GlobalStorage } from "@magnitudedev/storage"
 import { LocalModels } from "./local-models"
+import { ObservedDecodeSpeeds, type ObservedDecodeSpeed } from "./observed-decode-speed"
 
 const Count = Schema.Number.pipe(Schema.int(), Schema.nonNegative())
 export const ServingUsageRecord = Schema.Struct({
@@ -33,6 +34,7 @@ export const ServingUsageLive = Layer.scoped(ServingUsage, Effect.gen(function* 
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const localModels = yield* Effect.serviceOption(LocalModels)
+  const observedSpeeds = yield* ObservedDecodeSpeeds
   let database: Database | undefined
   let recordingFailures = 0
   const lock = yield* Effect.makeSemaphore(1)
@@ -86,6 +88,30 @@ export const ServingUsageLive = Layer.scoped(ServingUsage, Effect.gen(function* 
       Effect.forkScoped,
     )
   }
+  // Latest finished generation per model seeds the models-card speed after restart while
+  // assessment performance is still Pending (portable first Load).
+  yield* lock.withPermits(1)(Effect.gen(function* () {
+    const db = yield* open
+    const rows = yield* operation(() => db.query(
+      `SELECT model, output, generation_ms AS generationMs, completed_at AS completedAt
+       FROM usage
+       WHERE output IS NOT NULL AND generation_ms IS NOT NULL
+       ORDER BY completed_at DESC`,
+    ).all() as ReadonlyArray<{
+      readonly model: string
+      readonly output: number
+      readonly generationMs: number
+      readonly completedAt: number
+    }>)
+    const samples = new Map<string, ObservedDecodeSpeed>()
+    for (const row of rows) {
+      if (samples.has(row.model)) continue
+      const rate = decodeRate(row.output, row.generationMs)
+      if (Option.isNone(rate) || !Number.isFinite(rate.value) || rate.value <= 0) continue
+      samples.set(row.model, { tokensPerSecond: rate.value, updatedAt: row.completedAt })
+    }
+    yield* observedSpeeds.hydrate(samples)
+  })).pipe(Effect.catchAll(() => Effect.void))
   const record = (value: ServingUsageRecord) => lock.withPermits(1)(Effect.gen(function* () {
     const db = yield* open
     const parsed = yield* Schema.decodeUnknown(ServingUsageRecord)(value).pipe(Effect.mapError(() => new ServingUsageFailed({ message: "Invalid usage evidence." })))
@@ -95,6 +121,7 @@ export const ServingUsageLive = Layer.scoped(ServingUsage, Effect.gen(function* 
       parsed.id, model, parsed.completedAt, parsed.input, parsed.cached, parsed.output,
       parsed.generationMs, parsed.firstTokenMs, Number(parsed.complete),
     ))
+    yield* observedSpeeds.note(model, parsed.output, parsed.generationMs)
   })).pipe(Effect.catchAll(error => Effect.sync(() => { recordingFailures++ }).pipe(Effect.zipRight(Effect.logError(error.message)))))
   const read = (request: ServingUsageRequest) => lock.withPermits(1)(Effect.gen(function* () {
     const db = yield* open

@@ -69,6 +69,7 @@ import { IcnHardware, IcnInstances, IcnProcess, ReleaseIcnInstallationError } fr
 import { AcnBoundaryLive } from "./boundary/acn"
 import { defaultDataDir } from "./data-dir"
 import { ServingUsage, ServingUsageLive } from "./serving-usage"
+import { ObservedDecodeSpeedsLive } from "./observed-decode-speed"
 import { InferenceActivity, InferenceActivityLive, finishWithBody, type InferenceActivityApi } from "./inference-activity"
 import { makeUsageFetch, makeUsageWebSocket } from "./serving-usage-observer"
 import type { InferenceFetch } from "./inference-gateway"
@@ -354,7 +355,8 @@ const addLocalInferenceServices = <A, E, R>(
     withHardware,
   )
   const withCatalogAdapter = Layer.provideMerge(LocalModelSourcesLive, withCustomModels)
-  const withLocalModels = Layer.provideMerge(LocalModelsLive, withCatalogAdapter)
+  const withObservedSpeeds = Layer.provideMerge(ObservedDecodeSpeedsLive, withCatalogAdapter)
+  const withLocalModels = Layer.provideMerge(LocalModelsLive, withObservedSpeeds)
   return Layer.provideMerge(LocalProviderOfferingsLive, withLocalModels)
 }
 
@@ -802,19 +804,24 @@ export const installAcnPublicRoutes = (
   })
   yield* router.add("GET", "/props", llamaProps)
   yield* router.add("GET", "/inference/props", llamaProps)
-  yield* router.prefixed("/inference/v1/proxies/codex").add(
-    "*", "/*", makeInferenceProxy(icn, "codex", network, fetchTarget, usage, activity, lifecycle),
-  )
-  yield* router.prefixed("/inference/v1/proxies/hermes").add(
-    "*", "/*", makeInferenceProxy(icn, "hermes", network, fetchTarget, undefined, activity, lifecycle),
-  )
+  // Portable keeps local OpenAI/Anthropic→ICN proxies only; cloud Codex / Hermes / Claude Code stay off.
+  if (!isPortableRuntime(process.env)) {
+    yield* router.prefixed("/inference/v1/proxies/codex").add(
+      "*", "/*", makeInferenceProxy(icn, "codex", network, fetchTarget, usage, activity, lifecycle),
+    )
+    yield* router.prefixed("/inference/v1/proxies/hermes").add(
+      "*", "/*", makeInferenceProxy(icn, "hermes", network, fetchTarget, undefined, activity, lifecycle),
+    )
+  }
   yield* router.prefixed("/inference/v1").add(
     "*", "/*", makeInferenceProxy(icn, "openai", network, fetchTarget, undefined, activity, lifecycle),
   )
   if (network.anthropicApi) {
-    yield* router.prefixed("/inference/anthropic/proxies/claude-code").add(
-      "*", "/*", makeInferenceProxy(icn, "claude-code", network, fetchTarget, undefined, activity, lifecycle),
-    )
+    if (!isPortableRuntime(process.env)) {
+      yield* router.prefixed("/inference/anthropic/proxies/claude-code").add(
+        "*", "/*", makeInferenceProxy(icn, "claude-code", network, fetchTarget, undefined, activity, lifecycle),
+      )
+    }
     yield* router.prefixed("/inference/anthropic").add(
       "*", "/*", makeInferenceProxy(icn, "anthropic", network, fetchTarget, undefined, activity, lifecycle),
     )
