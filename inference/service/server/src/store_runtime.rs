@@ -2021,7 +2021,24 @@ impl ModelAssessments for SwappableRuntime {
     ) -> BoxFuture<'_, Result<(), InventoryError>> {
         let active = self.active();
         let model_id = model_id.clone();
-        Box::pin(async move { active.assessments.assess_one(&model_id).await })
+        Box::pin(async move {
+            active.assessments.assess_one(&model_id).await?;
+            // Fit check is fast; standing hardware figures are separate. Nudge that job so the
+            // first Load spends less time Queued waiting for prices (and Measure is not a dead end).
+            if active.measurement.borrow().measurements.stage()
+                == crate::assessment::measurement::Stage::Unmeasured
+            {
+                tracing::info!(
+                    model.id = %model_id,
+                    "portable Measure nudged standing hardware measurement"
+                );
+                crate::portable::console(format!(
+                    "measure {model_id}: starting hardware measurement"
+                ));
+                active.instances.nudge_standing_measurement();
+            }
+            Ok(())
+        })
     }
 }
 

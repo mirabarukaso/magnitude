@@ -27,7 +27,7 @@ describe("desktop failure presentation", () => {
     })
     const html = renderToStaticMarkup(<ModelLoadNotice failure={vram} />)
     expect(html).toContain("Not enough GPU memory right now")
-    expect(html).toContain("This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Close other apps or services using the GPU, or choose a smaller model.")
+    expect(html).toContain("This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded")
     expect(html).not.toMatch(/PRIVATE|bytes|12701536596/)
   })
   it("marks a failed row with a labelled amber indicator instead of an alert", () => {
@@ -41,6 +41,19 @@ describe("desktop failure presentation", () => {
     const notice = modelCommandNotice({ operation: "load", rejection: Option.some(rejection) })
     expect(notice.title).toBe("This model doesn’t fit this computer")
     expect(JSON.stringify(notice)).not.toMatch(/PRIVATE|Try loading/)
+  })
+  it("treats a portable Drafter shed after VRAM shortfall as an info notice", () => {
+    const notice = modelCommandNotice({
+      operation: "load",
+      rejection: Option.some(new LocalModelMutationFailed({
+        code: "drafter_shed_for_vram",
+        message: "Loaded without speculative decoding",
+        retryable: false,
+      })),
+    })
+    expect(notice.severity).toBe("info")
+    expect(notice.title).toBe("Loaded without Drafter")
+    expect(notice.description).toMatch(/speculative decoding/i)
   })
   it("does not expose diagnostics from unknown load, download, or command failures", () => {
     const html = renderToStaticMarkup(<ModelLoadNotice failure={{ code: "worker_lost", message: "PRIVATE stack trace", retryable: true }} />)

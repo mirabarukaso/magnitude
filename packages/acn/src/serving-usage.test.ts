@@ -4,6 +4,7 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun"
 import { GlobalStorage, makeGlobalStorage } from "@magnitudedev/storage"
 import { ServingModelId, type ServingUsageRequest } from "@magnitudedev/acn-protocol"
 import { LocalModels } from "./local-models"
+import { ObservedDecodeSpeeds, ObservedDecodeSpeedsLive } from "./observed-decode-speed"
 import { ServingUsage, ServingUsageLive, ServingUsageRecord } from "./serving-usage"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -11,9 +12,25 @@ import { join } from "node:path"
 const roots: string[] = []
 afterEach(() => { vi.useRealTimers(); roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })) })
 const root = () => { const value = mkdtempSync(join(tmpdir(), "magnitude-usage-test-")); roots.push(value); return value }
-const layer = (root: string) => ServingUsageLive.pipe(Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, Layer.succeed(GlobalStorage, makeGlobalStorage({ root })))))
+const layer = (root: string) => ServingUsageLive.pipe(Layer.provideMerge(Layer.mergeAll(
+  ObservedDecodeSpeedsLive,
+  BunFileSystem.layer,
+  BunPath.layer,
+  Layer.succeed(GlobalStorage, makeGlobalStorage({ root })),
+)))
 const query: ServingUsageRequest = { period: "AllTime", timeZone: "America/Los_Angeles", model: Option.none() }
 const record = (id: string, overrides: Partial<ServingUsageRecord> = {}): ServingUsageRecord => ({ id: ServingUsageRecord.fields.id.make(id), model: ServingModelId.make("model-a"), completedAt: Date.now(), input: 100, cached: 40, output: 20, generationMs: 1000, firstTokenMs: 200, complete: true, ...overrides })
+it("publishes observed decode speed when a finished generation is recorded", async () => {
+  const directory = root()
+  const rate = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const store = yield* ServingUsage
+    const observed = yield* ObservedDecodeSpeeds
+    yield* store.record(record("speed-one", { output: 21, generationMs: 1000 }))
+    return (yield* observed.get).get("model-a")?.tokensPerSecond
+  }).pipe(Effect.provide(layer(directory)))))
+  expect(rate).toBe(20)
+})
+
 it("persists once across restarts and filters models without adding cached input twice", async () => {
   const directory = root()
   await Effect.runPromise(Effect.gen(function* () {
@@ -139,7 +156,8 @@ it("migrates historical legacy aliases and canonicalizes new records so usage mo
     refresh: Effect.void,
   } as never)
   const upgradedLayer = ServingUsageLive.pipe(
-    Layer.provide(Layer.mergeAll(
+    Layer.provideMerge(Layer.mergeAll(
+      ObservedDecodeSpeedsLive,
       BunFileSystem.layer,
       BunPath.layer,
       Layer.succeed(GlobalStorage, makeGlobalStorage({ root: directory })),

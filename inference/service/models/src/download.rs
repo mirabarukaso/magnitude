@@ -2871,6 +2871,15 @@ async fn hub_api_metadata(
     repository: &str,
     revision: &str,
 ) -> Result<HubApiModel, DownloadError> {
+    if crate::preview::huggingface_hub_disabled() {
+        return Err(DownloadError {
+            kind: DownloadErrorKind::InvalidRequest,
+            message: "Hugging Face Hub access is disabled in portable Magnitude builds. Use a local model directory."
+                .to_owned(),
+            retryable: false,
+            resumable: false,
+        });
+    }
     let url =
         revision_metadata_url(client.endpoint(), repository, revision).map_err(|message| {
             DownloadError {

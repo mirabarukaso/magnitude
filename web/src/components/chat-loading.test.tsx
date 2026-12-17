@@ -74,7 +74,7 @@ describe("chatModelsPending", () => {
     })).toBe(false)
   })
 
-  it("holds pending while installed models are still assessing so chat does not flash between skeleton and empty state", () => {
+  it("holds pending while the assessment pool still has work and nothing is servable yet", () => {
     const assessingModel = { ...makeSetupModel(true), servingState: { _tag: "Assessing" as const, profile: { contextLength: 32768 } } }
     const assessedModel = makeSetupModel(true)
     const assessingState: LocalModelsState = {
@@ -93,6 +93,8 @@ describe("chatModelsPending", () => {
       models: [],
     })).toBe(true)
 
+    // Once a model is already servable, do not keep the skeleton for siblings still Assessing
+    // (settled can never flip true while the skeleton is shown).
     const partialState: LocalModelsState = {
       ...assessingState,
       preparation: {
@@ -108,13 +110,23 @@ describe("chatModelsPending", () => {
       defaults: Result.success({}),
       models: [inferenceModel],
       settled: false,
-    })).toBe(true)
+    })).toBe(false)
+
+    // Portable idle pool: domain Pending projects totalModels 0 — do not block Chat forever.
+    const portableIdle: LocalModelsState = {
+      ...localState(true, true),
+      preparation: {
+        discovery: { complete: true, modelsFound: 1 },
+        assessment: { complete: false, settledModels: 0, totalModels: 0 },
+        measurement: { _tag: "Unmeasured" },
+      },
+      models: [assessingModel],
+    }
     expect(chatModelsPending({
-      servable: Result.success({ data: [inferenceModel] }, { waiting: false }),
-      local: Result.success(partialState),
+      servable: Result.success({ data: [] }, { waiting: false }),
+      local: Result.success(portableIdle),
       defaults: Result.success({}),
-      models: [inferenceModel],
-      settled: true,
+      models: [],
     })).toBe(false)
 
     const allAssessedTwo: LocalModelsState = {

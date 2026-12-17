@@ -55,7 +55,10 @@ export const localModelCommandStatus = (modelId: ModelId, commands: ReadonlyArra
     if (Option.isNone(model)) return false
     const acquisition = Option.getOrUndefined(localModelManagedAcquisition(model.value))
     const residency = Option.getOrUndefined(localModelResidency(model.value))
-    if (feedback.operation === "load" && residency?._tag === "Ready") return true
+    // Keep the portable "loaded without Drafter" info while the model is Ready.
+    if (feedback.operation === "load" && residency?._tag === "Ready") {
+      return !Option.exists(feedback.rejection, (rejection) => rejection.code === "drafter_shed_for_vram")
+    }
     if (Option.isNone(feedback.rejection)) return false
     if (feedback.operation === "load" && residency?._tag === "Failed") return feedback.rejection.value.code === residency.failure.code
     if (feedback.operation === "remove" && acquisition?._tag === "RemoveFailed") return feedback.rejection.value.code === acquisition.failure.code

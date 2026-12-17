@@ -2,11 +2,13 @@ import { Effect, Fiber, Option, Schema, SubscriptionRef } from "effect"
 import { describe, expect, it } from "vitest"
 import { IcnClient, IcnInstances } from "@magnitudedev/icn"
 import { ModelInstancesSnapshot } from "@magnitudedev/icn-protocol/schemas"
-import { ModelIdSchema, PRIMARY_SLOT_ID, type ModelId } from "@magnitudedev/acn-protocol"
+import { LocalModelMutationFailed, ModelIdSchema, type ModelId } from "@magnitudedev/acn-protocol"
 import {
   ModelCommands,
   ModelCommandsLive,
+  isGpuMemoryShortageFailure,
   modelCommandFailure,
+  shouldShedDrafterForVram,
   type ModelCommandsApi,
 } from "./model-commands"
 import { CustomModelCommands, type CustomModelCommandsApi } from "./custom-model-commands"
@@ -42,6 +44,36 @@ const customCommands = {
   acknowledgeSyncFailure: (modelId: string) => Effect.sync(() => { customCalls.push(`custom acknowledge ${modelId}`); return {} }),
   hide: (modelId: string) => Effect.sync(() => { customCalls.push(`custom hide ${modelId}`) }),
 } as unknown as CustomModelCommandsApi
+
+describe("isGpuMemoryShortageFailure", () => {
+  it("recognizes VRAM shortages and ignores host-memory shortages", () => {
+    expect(isGpuMemoryShortageFailure(new LocalModelMutationFailed({
+      code: "memory_shortage",
+      message: "Not enough GPU memory (VRAM) right now. This model needs 26.5 GB of GPU memory (VRAM).",
+      retryable: true,
+    }))).toBe(true)
+    expect(isGpuMemoryShortageFailure(new LocalModelMutationFailed({
+      code: "memory_shortage",
+      message: "Not enough system memory right now. This model needs 64 GB of system memory.",
+      retryable: true,
+    }))).toBe(false)
+    expect(isGpuMemoryShortageFailure(new LocalModelMutationFailed({
+      code: "worker_exited",
+      message: "GPU memory (VRAM) unrelated",
+      retryable: true,
+    }))).toBe(false)
+  })
+})
+
+describe("shouldShedDrafterForVram", () => {
+  it("sheds only in portable when a Drafter choice is still attached", () => {
+    expect(shouldShedDrafterForVram(true, { _tag: "Auto" })).toBe(true)
+    expect(shouldShedDrafterForVram(true, { _tag: "Reference" })).toBe(true)
+    expect(shouldShedDrafterForVram(true, { _tag: "None" })).toBe(false)
+    expect(shouldShedDrafterForVram(true, undefined)).toBe(false)
+    expect(shouldShedDrafterForVram(false, { _tag: "Auto" })).toBe(false)
+  })
+})
 
 describe("modelCommandFailure", () => {
   it("preserves the server's structured remote failure details", () => {
@@ -283,6 +315,140 @@ describe("load acknowledgement", () => {
     const outcome = await fixture.run((commands) => commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)))
 
     expect(outcome).toMatchObject({ _tag: "Left", left: { _tag: "LocalModelMutationFailed", code: "memory_shortage" } })
+  })
+
+  it("portable: after VRAM Failed with Drafter attached, sheds Drafter once and retries to Ready", async () => {
+    const prior = process.env.MAGNITUDE_PORTABLE
+    process.env.MAGNITUDE_PORTABLE = "1"
+    try {
+      const decode = Schema.decodeUnknownSync(ModelInstancesSnapshot)
+      const instances = await Effect.runPromise(SubscriptionRef.make(decode({ revision: 1, instances: [] })))
+      const demands: string[] = []
+      const drafterCalls: string[] = []
+      const outcome = await Effect.runPromise(Effect.scoped(ModelCommands.pipe(
+        Effect.flatMap((commands) => Effect.gen(function* () {
+          const load = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)).pipe(Effect.fork)
+          yield* Effect.yieldNow()
+          yield* SubscriptionRef.set(instances, decode({
+            revision: 2,
+            instances: [{ id: "mtp", modelId: MODEL_A, lifecycle: { _tag: "Loading", stage: "preparing", fraction: 0 } }],
+          }))
+          yield* Effect.yieldNow()
+          yield* SubscriptionRef.set(instances, decode({
+            revision: 3,
+            instances: [{
+              id: "mtp",
+              modelId: MODEL_A,
+              lifecycle: {
+                _tag: "Failed",
+                failure: {
+                  _tag: "MemoryShortage",
+                  code: "memory_shortage",
+                  message: "Not enough GPU memory (VRAM) right now. This model needs 26.5 GB of GPU memory (VRAM) and 24.6 GB is available.",
+                  retryable: true,
+                  shortage: { _tag: "Blocked", requiredBytes: 26.5e9, availableBytes: 24.6e9, domain: "gpu_memory" },
+                },
+              },
+            }],
+          }))
+          yield* Effect.yieldNow()
+          yield* SubscriptionRef.set(instances, decode({
+            revision: 4,
+            instances: [
+              {
+                id: "mtp",
+                modelId: MODEL_A,
+                lifecycle: {
+                  _tag: "Failed",
+                  failure: {
+                    _tag: "MemoryShortage",
+                    code: "memory_shortage",
+                    message: "Not enough GPU memory (VRAM) right now.",
+                    retryable: true,
+                    shortage: { _tag: "Blocked", requiredBytes: 26.5e9, availableBytes: 24.6e9, domain: "gpu_memory" },
+                  },
+                },
+              },
+              { id: "plain", modelId: MODEL_A, lifecycle: { _tag: "Loading", stage: "preparing", fraction: 0 } },
+            ],
+          }))
+          yield* Effect.yieldNow()
+          yield* SubscriptionRef.set(instances, {
+            revision: 5,
+            instances: [
+              {
+                id: "mtp",
+                modelId: MODEL_A,
+                lifecycle: {
+                  _tag: "Failed",
+                  failure: {
+                    _tag: "MemoryShortage",
+                    code: "memory_shortage",
+                    message: "Not enough GPU memory (VRAM) right now.",
+                    retryable: true,
+                    shortage: { _tag: "Blocked", requiredBytes: 26.5e9, availableBytes: 24.6e9, domain: "gpu_memory" },
+                  },
+                },
+              },
+              {
+                id: "plain",
+                modelId: MODEL_A,
+                lifecycle: {
+                  _tag: "Ready",
+                  allocation: {
+                    contextWindowTokens: 4096,
+                    memoryDomains: [],
+                    promptGroupPlaces: { held: 1, capacity: 1 },
+                    streaming: Option.none(),
+                  },
+                  device: { id: "cuda:0", backend: "cuda" },
+                  devices: Option.none(),
+                  mesh: Option.none(),
+                },
+              },
+            ],
+          } as never)
+          return yield* Fiber.join(load)
+        })),
+        Effect.either,
+        Effect.provide(ModelCommandsLive),
+        Effect.provideService(CustomModelCommands, {
+          ...customCommands,
+          setModelDrafter: (modelId: string, choice: { _tag: string }) => Effect.sync(() => {
+            drafterCalls.push(`${modelId}:${choice._tag}`)
+            return { drafter: Option.none(), drafterDownloadStarted: false }
+          }),
+        } as never),
+        Effect.provideService(LocalModels, {
+          state: Effect.succeed({
+            models: [{
+              modelId: MODEL_A,
+              legacyAliases: [UPGRADED_ALIAS],
+              servingState: { _tag: "Assessing" },
+              drafterChoice: { _tag: "Auto" },
+            }],
+            unsupported: [],
+            hidden: [],
+          }),
+        } as never),
+        Effect.provideService(IcnInstances, { get: SubscriptionRef.get(instances), changes: instances.changes } as never),
+        Effect.provideService(IcnClient, {
+          models: {
+            ensureModelInstance: ({ payload }: { payload: { modelId: string } }) =>
+              Effect.sync(() => { demands.push(payload.modelId) }).pipe(Effect.zipRight(Effect.never)),
+          },
+        } as never),
+      )))
+      expect(outcome).toMatchObject({
+        _tag: "Left",
+        left: { _tag: "LocalModelMutationFailed", code: "drafter_shed_for_vram" },
+      })
+      expect(drafterCalls).toEqual([`${MODEL_A}:None`])
+      expect(demands).toEqual([MODEL_A, MODEL_A])
+    } finally {
+      if (prior === undefined) delete process.env.MAGNITUDE_PORTABLE
+      else process.env.MAGNITUDE_PORTABLE = prior
+    }
   })
 
   it("cancels prior warm demands when rapidly switching A -> B -> C without failing superseded callers", async () => {

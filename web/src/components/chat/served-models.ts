@@ -36,8 +36,21 @@ export const chatModelsPending = ({
   if (local.value.preparation?.discovery?.complete === false) return true
   const installedReady = local.value.models.filter(readyToChat)
   if (installedReady.length === 0) return false
+  // Wait for first assessments only while the pool still has work and nothing is servable yet.
+  // Do not require `settled` here: that flag is only set after leaving the skeleton, so pairing it
+  // with Assessing deadlocks Chat on "Loading chat…" (common on portable while the pool is idle
+  // or only some models have been Measured).
   const installedAssessing = installedReady.some((model) => model.servingState._tag === "Assessing")
-  if (installedAssessing && (models.length === 0 || !settled)) return true
+  const assessment = local.value.preparation?.assessment
+  if (
+    installedAssessing
+    && models.length === 0
+    && assessment !== undefined
+    && !assessment.complete
+    && assessment.totalModels > 0
+  ) {
+    return true
+  }
   const installedFitting = installedReady.filter((model) => model.servingState._tag === "Assessed").length
   return (
     Result.isSuccess(servable) &&
