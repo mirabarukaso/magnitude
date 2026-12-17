@@ -2,7 +2,9 @@
 
 How to bring `main` (or another upstream) into the `portable` branch without reintroducing removed outbound surfaces.
 
-Gates and product intent: root [README](../README.md) and [portable.md](./portable.md).
+Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). After strip + rebuild, publish with [portable-release.md](./portable-release.md).
+
+This document is English only.
 
 ## Allowed outbound (only)
 
