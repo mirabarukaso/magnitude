@@ -11,14 +11,24 @@ fn env_truthy(name: &str) -> bool {
     )
 }
 
+/// True when this process is a portable / relocatable install (`MAGNITUDE_HOME` or explicit flag).
+/// Mirrors ACN / daemon-management `isPortableRuntime` / `isMagnitudePortable`.
+pub fn is_portable() -> bool {
+    env_truthy("MAGNITUDE_PORTABLE")
+        || std::env::var("MAGNITUDE_HOME")
+            .ok()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
 /// Portable builds and explicit opt-in both refuse Hugging Face hub HTTP.
 pub fn huggingface_hub_disabled() -> bool {
-    env_truthy("MAGNITUDE_PORTABLE") || env_truthy("MAGNITUDE_DISABLE_HF_HUB")
+    is_portable() || env_truthy("MAGNITUDE_DISABLE_HF_HUB")
 }
 
 /// Assessment, enrichment, measurement-driven prep, and download resume stay idle until requested.
 pub fn manual_model_work() -> bool {
-    env_truthy("MAGNITUDE_MANUAL_MODEL_WORK") || env_truthy("MAGNITUDE_PORTABLE")
+    env_truthy("MAGNITUDE_MANUAL_MODEL_WORK") || is_portable()
 }
 
 /// Flag file written by `magnitude models assess` under the data directory.
@@ -38,7 +48,7 @@ pub fn run_model_work_requested() -> bool {
 
 /// Concise progress lines for the portable serve console (`[magnitude] …`).
 pub fn console_enabled() -> bool {
-    env_truthy("MAGNITUDE_PORTABLE") || env_truthy("MAGNITUDE_CONSOLE")
+    is_portable() || env_truthy("MAGNITUDE_CONSOLE")
 }
 
 /// One console line for operators. Always uses the `[magnitude]` prefix so ACN can echo only these.

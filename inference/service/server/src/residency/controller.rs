@@ -426,6 +426,7 @@ impl ModelInstances {
                         ..fresh_target.configuration
                     },
                     fresh_drafter_choice,
+                    expected_choice,
                 ))
             }
             ServedProfile::Refused(InventoryError::DoesNotFit(message)) => {
@@ -1088,11 +1089,11 @@ fn live_fallback_configurations(
         for tokens in magnitude_engine::assessment::served_contexts(initial_ctx) {
             if tokens < initial_ctx {
                 candidates.push(ModelServingConfiguration {
-                    bundle: initial.bundle.clone(),
                     profile: ServingProfile {
                         context_length: tokens,
                         ..initial.profile.clone()
                     },
+                    ..initial.clone()
                 });
             }
         }
@@ -1114,6 +1115,7 @@ fn live_fallback_configurations(
                     context_length: tokens,
                     ..initial.profile.clone()
                 },
+                chat_template: initial.chat_template.clone(),
             });
         }
     }

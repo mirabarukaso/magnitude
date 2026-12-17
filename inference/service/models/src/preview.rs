@@ -874,19 +874,18 @@ pub(crate) fn hub_proxy_auth_required() -> InventoryError {
 }
 
 pub(crate) fn huggingface_hub_disabled() -> bool {
-    matches!(
-        std::env::var("MAGNITUDE_PORTABLE")
+    let truthy = |name: &str| {
+        matches!(
+            std::env::var(name).ok().as_deref().map(str::trim),
+            Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+        )
+    };
+    truthy("MAGNITUDE_PORTABLE")
+        || truthy("MAGNITUDE_DISABLE_HF_HUB")
+        || std::env::var("MAGNITUDE_HOME")
             .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1") | Some("true") | Some("TRUE")
-    ) || matches!(
-        std::env::var("MAGNITUDE_DISABLE_HF_HUB")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1") | Some("true") | Some("TRUE")
-    )
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
 }
 
 /// One Hub request, retried on server failures. A rate limit (HTTP 429) is never retried: it
