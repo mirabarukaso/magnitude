@@ -44,6 +44,8 @@ export interface OwnedModel {
   readonly searchText: string
   readonly unsupported: string | null
   readonly assessmentFailure: string | null
+  /** Portable: true until Measure has produced an Assessed serving state. */
+  readonly needsMeasure: boolean
   readonly failure: { readonly label: string; readonly summary: string; readonly detail: string | null; readonly severity: "error" | "warning" | "info" } | null
   readonly downloadFailure: string | null
   /** Optional multi-GPU execution summary shown in expanded Details (e.g. "2 GPUs · 50% / 50% · PCIe"). */
@@ -321,8 +323,8 @@ function Details({ model, onDrafter, onContext, onQuickContext, onProjector, onP
       : model.assessmentFailure !== null ? <p className="text-xs text-red-600 dark:text-red-400">{model.assessmentFailure}</p>
       : <p className="text-xs text-slate-500">{model.quant.measuring
           ? "Measuring how it runs on your machine…"
-          : model.quant.assessmentStatus === "Unassessed"
-            ? "Not assessed yet."
+          : model.needsMeasure || model.quant.assessmentStatus === "Unassessed"
+            ? "Click Measure to assess this model on your machine (progress prints in the serve console)."
             : model.quant.assessmentStatus === "Unsupported"
               ? "Unsupported on this computer."
               : tightFit ? "Doesn’t fit at 32K context." : "Doesn’t fit on this computer"}</p>}

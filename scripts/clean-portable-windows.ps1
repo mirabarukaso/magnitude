@@ -95,4 +95,4 @@ Write-Host 'Clean done.'
 if (-not $Deep) {
   Write-Host 'Tip: pass -Deep to also remove inference/target/release-windows-*-msvc, bin CLI/service, web/dist, native dist.'
 }
-Write-Host 'Ship the staged portable tree (default release/portable-windows), not release/<host> tarballs.'
+Write-Host 'Local: release/portable-windows. Publish: release/dist/*.zip via build-release-portable-windows.ps1.'
