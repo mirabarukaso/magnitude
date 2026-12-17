@@ -40,9 +40,11 @@ function Status({ tone = "muted", busy = false, title, children }: { tone?: "mut
 export function modelRowAction(
   view: OwnedModel,
   model: LocalModel,
-  { loadPending, onLoad, onStop, onCancel, onRetryInstall }: {
+  { loadPending, assessPending = false, onLoad, onAssess, onStop, onCancel, onRetryInstall }: {
     readonly loadPending: boolean
+    readonly assessPending?: boolean
     readonly onLoad: () => void
+    readonly onAssess?: () => void
     readonly onStop: () => void
     readonly onCancel: () => void
     readonly onRetryInstall: () => void
@@ -51,6 +53,10 @@ export function modelRowAction(
   const state = model.acquisitionState
   const stop = <Button size="sm" variant="outline" onClick={onStop}><StopIcon />Stop</Button>
   const load = <Button size="sm" variant="outline" onClick={onLoad}><PlayIcon />Load</Button>
+  const measure = onAssess
+    ? <Button size="sm" variant="outline" onClick={onAssess}>Measure</Button>
+    : null
+  const needsMeasure = PORTABLE_CLI_UI && model.servingState._tag !== "Assessed"
   if (state._tag === "Installing" || state._tag === "Updating") {
     const { text, fraction } = transferLabel(state.progress)
     return <span className="flex items-center gap-2">
@@ -96,7 +102,7 @@ export function modelRowAction(
     if (PORTABLE_CLI_UI) {
       return <span className="flex items-center gap-2">
         <Status tone="warning" title={view.assessmentFailure}>Assessment failed</Status>
-        {loadPending ? <Status busy>Loading…</Status> : load}
+        {assessPending ? <Status busy>Measuring…</Status> : measure}
       </span>
     }
     return <Status tone="failed">
@@ -107,10 +113,21 @@ export function modelRowAction(
       />
     </Status>
   }
+  // Portable: unassessed models must Measure before Load (idle Assessing is not a fit verdict).
+  if (needsMeasure) {
+    if (assessPending) {
+      return <Status busy title="Measuring this model — progress also prints in the serve console">Measuring…</Status>
+    }
+    return <span className="flex items-center gap-2">
+      <Status tone="warning" title="Run Measure before Load">Click Measure</Status>
+      {measure}
+    </span>
+  }
   if (!view.quant.fits) {
     if (PORTABLE_CLI_UI) {
+      // After Measure, DoesNotFit still allows Load; never keep a Measuring spinner here.
       return <span className="flex items-center gap-2">
-        <Status tone="warning" busy={view.quant.measuring} title={fitLabel(view.quant)}>{fitLabel(view.quant)}</Status>
+        <Status tone="warning" title={fitLabel(view.quant)}>{fitLabel(view.quant)}</Status>
         {loadPending ? <Status busy>Loading…</Status> : load}
       </span>
     }
@@ -119,17 +136,11 @@ export function modelRowAction(
   if (loadPending) return <Status busy>Loading…</Status>
   if (residency?._tag === "Failed" || view.failure !== null) {
     const label = view.failure?.label ?? (residency?._tag === "Failed" ? modelFailureLabel(residency.failure) : "Couldn’t load")
-    return <span className="flex items-center gap-2"><Status tone={view.failure?.severity === "info" ? "muted" : "failed"} title={view.failure?.summary}>{label}</Status>{view.quant.measuring ? <Status busy>{fitLabel(view.quant)}</Status> : load}</span>
+    return <span className="flex items-center gap-2"><Status tone={view.failure?.severity === "info" ? "muted" : "failed"} title={view.failure?.summary}>{label}</Status>{!PORTABLE_CLI_UI && view.quant.measuring ? <Status busy>{fitLabel(view.quant)}</Status> : load}</span>
   }
-  // Standing hardware measurements block engine loads with 409 prices_pending; keep Load out of reach until settled.
-  // Portable: Load still runs on-demand assess; show busy note but keep the button.
-  if (view.quant.measuring) {
-    if (PORTABLE_CLI_UI) {
-      return <span className="flex items-center gap-2">
-        <Status busy>{fitLabel(view.quant)}</Status>
-        {loadPending ? <Status busy>Loading…</Status> : load}
-      </span>
-    }
+  // Desktop: standing hardware measurements block Load (409 prices_pending).
+  // Portable: Measure already finished → Load; memory/VRAM changes reset assessment → Measure.
+  if (view.quant.measuring && !PORTABLE_CLI_UI) {
     return <Status busy>{fitLabel(view.quant)}</Status>
   }
   return load
@@ -190,7 +201,9 @@ export function ModelsScreen({ onExplore, onOpenFolders, empty }: {
     if (!model) return null
     return modelRowAction(view, model, {
       loadPending: commandStatuses.get(model.modelId)?.pendingOperations.includes("load") ?? false,
+      assessPending: commandStatuses.get(model.modelId)?.pendingOperations.includes("assess") ?? false,
       onLoad: () => mutations.load(model.modelId),
+      onAssess: () => mutations.assess(model.modelId),
       onStop: () => mutations.stop(),
       onCancel: () => mutations.cancel(model.modelId),
       onRetryInstall: () => mutations.install(model.modelId),

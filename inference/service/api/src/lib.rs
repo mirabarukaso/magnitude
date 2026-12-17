@@ -379,6 +379,10 @@ pub fn app(state: AppState, serving: magnitude_serving::Serving) -> Router {
         .route("/api/v1/candidates/contexts", post(context_candidates))
         .route("/api/v1/model-assessments", get(model_assessments))
         .route(
+            "/api/v1/model-assessments/assess",
+            post(assess_one_model),
+        )
+        .route(
             "/api/v1/model-assessments/candidates",
             post(assess_model_candidate),
         )
@@ -1705,6 +1709,42 @@ async fn acknowledge_model_download_failure(
         .await
         .map(Json)
         .map_err(ApiError::from_inventory)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct AssessOneModelRequest {
+    model_id: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/model-assessments/assess", operation_id = "assessOneModel", tag = "models",
+    request_body(content = AssessOneModelRequest, content_type = "application/json"),
+    responses(
+        (status = 200, description = "On-demand assessment for one local model finished"),
+        (status = 400, description = "Invalid model id", body = ErrorResponse),
+        (status = 404, description = "Model not found", body = ErrorResponse),
+        (status = 500, description = "Assessment failed", body = ErrorResponse)
+    )
+)]
+#[tracing::instrument(name = "icn.models.assess_one", skip_all, fields(model.id = %body.model_id), err(Debug))]
+async fn assess_one_model(
+    State(state): State<AppState>,
+    Json(body): Json<AssessOneModelRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let model_id = body
+        .model_id
+        .parse::<ModelId>()
+        .map_err(|error| ApiError::invalid(error.to_string()))?;
+    eprintln!("[portable] Measure requested for {model_id}");
+    state
+        .model_assessments
+        .as_ref()
+        .ok_or_else(|| ApiError::server("model assessments are not configured"))?
+        .assess_one(&model_id)
+        .await
+        .map_err(ApiError::from_inventory)?;
+    eprintln!("[portable] Measure finished for {model_id}");
+    Ok(Json(serde_json::json!({})))
 }
 
 #[utoipa::path(get, path = "/api/v1/model-assessments", operation_id = "getModelAssessments", tag = "models",

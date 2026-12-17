@@ -21,7 +21,7 @@ import { useAgentClient } from "../state/agent-client-context"
 import { ClientEffectQuery } from "../state/client-effect-query"
 import { localModelsFromCatalog } from "../model-catalog/projection"
 
-export type LocalModelCommand = "install" | "cancel" | "dismiss" | "remove" | "load" | "drafter" | "context" | "projector" | "chatTemplate" | "reasoning" | "hide" | "unhide"
+export type LocalModelCommand = "install" | "cancel" | "dismiss" | "remove" | "load" | "assess" | "drafter" | "context" | "projector" | "chatTemplate" | "reasoning" | "hide" | "unhide"
 export interface LocalModelCommandFailure {
   readonly operation: LocalModelCommand
   readonly rejection: Option.Option<LocalModelMutationFailed>
@@ -77,6 +77,7 @@ const makeLocalModels = Effect.gen(function* () {
   const dismissDownloadFailure = effectQuery.Models.AcknowledgeLocalModelSyncFailure
   const remove = effectQuery.Models.RemoveLocalModel
   const load = effectQuery.Models.LoadLocalModel
+  const assess = effectQuery.Models.AssessLocalModel
   const stop = effectQuery.Models.StopActiveLocalModel
   const setDrafter = effectQuery.Models.SetModelDrafter
   const setContext = effectQuery.Models.SetModelContext
@@ -104,7 +105,7 @@ const makeLocalModels = Effect.gen(function* () {
   ))
   const unsupported = Atom.make((get) => Result.map(get(state), (models) => models.unsupported))
   const hidden = Atom.make((get) => Result.map(get(state), (models) => models.hidden))
-  const observeCommand = (mutation: typeof Models.LoadLocalModel | typeof Models.RemoveLocalModel | typeof Models.SyncLocalModel | typeof Models.DownloadModelPart | typeof Models.CancelLocalModelSync | typeof Models.AcknowledgeLocalModelSyncFailure | typeof Models.SetModelDrafter | typeof Models.SetModelContext | typeof Models.SetModelProjector | typeof Models.SetModelChatTemplate | typeof Models.SetModelReasoningDefault | typeof Models.HideModel | typeof Models.UnhideModel, operation: LocalModelCommand) =>
+  const observeCommand = (mutation: typeof Models.LoadLocalModel | typeof Models.AssessLocalModel | typeof Models.RemoveLocalModel | typeof Models.SyncLocalModel | typeof Models.DownloadModelPart | typeof Models.CancelLocalModelSync | typeof Models.AcknowledgeLocalModelSyncFailure | typeof Models.SetModelDrafter | typeof Models.SetModelContext | typeof Models.SetModelProjector | typeof Models.SetModelChatTemplate | typeof Models.SetModelReasoningDefault | typeof Models.HideModel | typeof Models.UnhideModel, operation: LocalModelCommand) =>
     Mutation.state({ filters: { mutation }, select: ({ input, result }: {
       readonly input: { readonly modelId: ModelId }
       readonly result: Result.Result<unknown, unknown>
@@ -116,7 +117,7 @@ const makeLocalModels = Effect.gen(function* () {
     observeCommand(Models.SyncLocalModel, "install"), observeCommand(Models.DownloadModelPart, "install"),
     observeCommand(Models.CancelLocalModelSync, "cancel"),
     observeCommand(Models.AcknowledgeLocalModelSyncFailure, "dismiss"), observeCommand(Models.RemoveLocalModel, "remove"),
-    observeCommand(Models.LoadLocalModel, "load"), observeCommand(Models.SetModelDrafter, "drafter"),
+    observeCommand(Models.LoadLocalModel, "load"), observeCommand(Models.AssessLocalModel, "assess"), observeCommand(Models.SetModelDrafter, "drafter"),
     observeCommand(Models.SetModelContext, "context"),
     observeCommand(Models.SetModelProjector, "projector"),
     observeCommand(Models.SetModelChatTemplate, "chatTemplate"),
@@ -149,6 +150,7 @@ const makeLocalModels = Effect.gen(function* () {
     commandStatuses,
     stopStatus,
     load: (modelId: ModelId) => Mutation.execute(load, { modelId }).pipe(provideRegistry),
+    assess: (modelId: ModelId) => Mutation.execute(assess, { modelId }).pipe(provideRegistry),
     stop: Mutation.execute(stop, {}).pipe(provideRegistry),
     retry: queryClient.invalidate(Models.GetCatalog.match()),
     install: (modelId: ModelId, context: Option.Option<ContextChoice> = Option.none()) =>
@@ -201,6 +203,7 @@ export function useLocalModelMutations() {
   const dismissFailure = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.dismissDownloadFailure(modelId)), { concurrent: true }), [client]))
   const remove = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.remove(modelId)), { concurrent: true }), [client]))
   const load = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.load(modelId)), { concurrent: true }), [client]))
+  const assess = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.assess(modelId)), { concurrent: true }), [client]))
   const stop = useAtomSet(useMemo(() => client.runtime.fn(() => Effect.flatMap(LocalModels, models => models.stop), { concurrent: true }), [client]))
   const setDrafter = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, drafter }: { readonly modelId: ModelId; readonly drafter: DrafterChoice }) => Effect.flatMap(LocalModels, models => models.setDrafter(modelId, drafter)), { concurrent: true }), [client]))
   const setContext = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, context }: { readonly modelId: ModelId; readonly context: ContextChoice }) => Effect.flatMap(LocalModels, models => models.setContext(modelId, context)), { concurrent: true }), [client]))
@@ -216,6 +219,7 @@ export function useLocalModelMutations() {
     dismissFailure: useCallback((modelId: ModelId) => dismissFailure(modelId), [dismissFailure]),
     remove: useCallback((modelId: ModelId) => remove(modelId), [remove]),
     load: useCallback((modelId: ModelId) => load(modelId), [load]),
+    assess: useCallback((modelId: ModelId) => assess(modelId), [assess]),
     stop: useCallback(() => stop(), [stop]),
     setDrafter: useCallback((modelId: ModelId, drafter: DrafterChoice) => setDrafter({ modelId, drafter }), [setDrafter]),
     setContext: useCallback((modelId: ModelId, context: ContextChoice) => setContext({ modelId, context }), [setContext]),

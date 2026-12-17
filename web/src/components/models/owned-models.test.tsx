@@ -59,7 +59,7 @@ describe("the user's models", () => {
     expect(matchingModels([model], { lab: null, usOnly: false }, "")).toEqual([model])
   })
 
-  it("hides Load behind a single Measuring status while standing measurements are still pending", () => {
+  it("keeps Load after Measure even while standing hardware measurements are still pending (portable)", () => {
     const base = makeSetupModel(true)
     const pending: LocalModel = {
       ...base,
@@ -78,15 +78,57 @@ describe("the user's models", () => {
     }
     const pendingView = ownedModel(pending, "Device")
     expect(pendingView.quant.fits).toBe(true)
-    expect(pendingView.quant.measuring).toBe(true)
+    expect(pendingView.quant.measuring).toBe(false)
+    expect(pendingView.needsMeasure).toBe(false)
     const rowHtml = renderToStaticMarkup(<YourModels
       models={[pendingView]}
       action={view => modelRowAction(view, pending, noopActions)}
       onExploreQuants={() => {}} onRemove={() => {}} onDrafter={() => {}}
     />)
-    // Pending Fits performance still shows Measuring; portable keeps Load (assess on click).
     expect(rowHtml).toContain(">Load<")
-    expect(rowHtml.match(/Measuring…/g)).toHaveLength(1)
+    expect(rowHtml).not.toContain("Measuring…")
+  })
+
+  it("shows Measure instead of Load until the model is assessed (portable)", () => {
+    const base = makeSetupModel(true)
+    const unassessed: LocalModel = {
+      ...base,
+      servingState: { _tag: "Assessing", profile: { contextLength: 32_768 } },
+    }
+    const view = ownedModel(unassessed, "Device")
+    expect(view.needsMeasure).toBe(true)
+    expect(view.quant.fits).toBe(false)
+    const idle = renderToStaticMarkup(<>{modelRowAction(view, unassessed, {
+      ...noopActions,
+      onAssess: () => {},
+    })}</>)
+    expect(idle).toContain(">Measure<")
+    expect(idle).toContain("Click Measure")
+    expect(idle).not.toContain(">Load<")
+    const busy = renderToStaticMarkup(<>{modelRowAction(view, unassessed, {
+      ...noopActions,
+      assessPending: true,
+      onAssess: () => {},
+    })}</>)
+    expect(busy).toContain("Measuring…")
+    expect(busy).not.toContain(">Load<")
+  })
+
+  it("returns to Measure after assessment is cleared (e.g. VRAM/RAM change rebuild)", () => {
+    const base = makeSetupModel(true)
+    expect(ownedModel(base, "Device").needsMeasure).toBe(false)
+    const afterLimits: LocalModel = {
+      ...base,
+      servingState: { _tag: "Assessing", profile: { contextLength: 32_768 } },
+    }
+    const view = ownedModel(afterLimits, "Device")
+    expect(view.needsMeasure).toBe(true)
+    const html = renderToStaticMarkup(<>{modelRowAction(view, afterLimits, {
+      ...noopActions,
+      onAssess: () => {},
+    })}</>)
+    expect(html).toContain(">Measure<")
+    expect(html).not.toContain(">Load<")
   })
 
   it("shows Load once standing measurements settle, and keeps Stop when already running", () => {
