@@ -360,6 +360,11 @@ enum Reach {
     Hub,
 }
 
+/// Public drafter listing never dials the Hub: Local reach only (cached Hub answers on disk are fine).
+fn drafter_list_reach() -> Reach {
+    Reach::Local
+}
+
 struct RecordedEnrichment {
     target_id: String,
     revision: u64,
@@ -1869,6 +1874,35 @@ impl ManagedModelCandidates {
         context_choice: ContextChoice,
     ) -> BoxFuture<'a, Result<CachedModelAssessment, InventoryError>> {
         Box::pin(async move {
+            self.assess_in_with_context_share(
+                environment,
+                target,
+                drafter,
+                method,
+                context_choice,
+                true,
+            )
+            .await?
+            .ok_or_else(|| {
+                InventoryError::Internal(
+                    "assessment did not run after waiting for the device share".to_owned(),
+                )
+            })
+        })
+    }
+
+    /// Like [`Self::assess_in_with_context`], but when `wait_for_share` is false returns `Ok(None)`
+    /// instead of blocking on a measurement job (Hub-free drafter listing).
+    fn assess_in_with_context_share<'a>(
+        &'a self,
+        environment: &'a Arc<AssessmentEnvironment>,
+        target: &'a TargetMaterial,
+        drafter: Option<&'a DrafterMaterial>,
+        method: ModelMethod,
+        context_choice: ContextChoice,
+        wait_for_share: bool,
+    ) -> BoxFuture<'a, Result<Option<CachedModelAssessment>, InventoryError>> {
+        Box::pin(async move {
             let evidence = assessment_evidence(
                 &environment.id,
                 &target.identity,
@@ -1877,13 +1911,20 @@ impl ManagedModelCandidates {
                 context_choice,
             );
             if let Some(cached) = self.read_cached_assessment(&evidence).await {
-                return Ok(cached);
+                return Ok(Some(cached));
             }
             let _admitted = self.gates.lock(evidence.clone()).await;
             if let Some(cached) = self.read_cached_assessment(&evidence).await {
-                return Ok(cached);
+                return Ok(Some(cached));
             }
-            let _share = self.host.share().await;
+            let _share = if wait_for_share {
+                self.host.share().await
+            } else {
+                match self.host.try_share() {
+                    Ok(share) => share,
+                    Err(()) => return Ok(None),
+                }
+            };
             let (prepared, fallback_context) = self
                 .prepare_material(environment, target, drafter, method)
                 .await?;
@@ -1948,7 +1989,7 @@ impl ManagedModelCandidates {
                 cached
             })
             .await;
-            Ok(cached)
+            Ok(Some(cached))
         })
     }
 
@@ -2235,6 +2276,12 @@ impl ManagedModelCandidates {
         repository: &str,
         revision: &str,
     ) -> Result<HuggingFaceRepositorySnapshot, InventoryError> {
+        if crate::portable::huggingface_hub_disabled() {
+            return Err(InventoryError::InvalidRequest(
+                "Hugging Face Hub access is disabled in portable Magnitude builds. Use a local model directory."
+                    .to_owned(),
+            ));
+        }
         let request = HuggingFaceRepositoryRequest {
             repository: repository.to_owned(),
             revision: revision.to_owned(),
@@ -4384,6 +4431,237 @@ impl ManagedModelCandidates {
         reference_key(reference)
     }
 
+    /// Portable / Hub-disabled listing: Local reach only, never waits on measurement share, never
+    /// dials Hub. Prefer cached/free assessment; otherwise header + on-disk folder scan.
+    fn drafter_list_hub_free<'a>(
+        &'a self,
+        target: &'a DrafterTarget,
+        context_choice: ContextChoice,
+        other: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<DrafterList, InventoryError>> {
+        Box::pin(async move {
+            let environment = self.assessor.environment();
+            let bare = self
+                .assess_in_with_context_share(
+                    &environment,
+                    &target.material,
+                    None,
+                    ModelMethod::Plain,
+                    context_choice,
+                    false,
+                )
+                .await?;
+            let Some(bare) = bare else {
+                return self.short_circuit_local_drafters(target, other).await;
+            };
+            if matches!(bare.profile, ModelAssessment::Unsupported { .. }) {
+                return Ok(DrafterList::default());
+            }
+            let plain = &bare.profile;
+            let own = self
+                .assess_in_with_context_share(
+                    &environment,
+                    &target.material,
+                    None,
+                    ModelMethod::Auto,
+                    context_choice,
+                    false,
+                )
+                .await?
+                .unwrap_or_else(|| bare.clone());
+            let mut candidates = self
+                .local_folder_drafters_without_assess(target)
+                .await;
+            let built_in = {
+                let verdict = verdict_of(&own.profile);
+                (!matches!(verdict, DrafterVerdict::None)).then(|| {
+                    let (automatic, withheld_reason) =
+                        automatic_admission(true, &verdict, plain, &own.profile);
+                    DrafterCandidate {
+                        category: DrafterCategory::BuiltIn,
+                        automatic,
+                        withheld_reason,
+                        reference: DrafterReference::Embedded,
+                        name: embedded_drafter_name(bound_method(&verdict).as_ref()),
+                        label: "Built into this model".to_owned(),
+                        size_bytes: 0,
+                        lineage: DrafterLineage::Exact,
+                        method: bound_method(&verdict),
+                        verdict,
+                        on_this_computer: true,
+                    }
+                })
+            };
+            if !candidates.iter().any(|candidate| candidate.automatic) {
+                candidates.extend(built_in);
+            }
+            if candidates
+                .iter()
+                .all(|candidate| candidate.reference != DrafterReference::Embedded)
+                && material_has_embedded_mtp(&target.material)
+            {
+                candidates.push(embedded_mtp_candidate());
+            }
+            let mut candidates = in_choice_order(candidates);
+            let mut entered = None;
+            if let Some(other) = other {
+                let local = Path::new(other.trim());
+                if !local.is_absolute() {
+                    return Err(InventoryError::InvalidRequest(
+                        "Hugging Face Hub access is disabled in portable Magnitude builds. Use an absolute local GGUF path."
+                            .to_owned(),
+                    ));
+                }
+                let candidate = self
+                    .other_drafter_local_only(target, other.trim())
+                    .await?;
+                let key = reference_key(&candidate.reference);
+                match candidates
+                    .iter()
+                    .find(|listed| reference_key(&listed.reference) == key)
+                {
+                    Some(listed) => entered = Some(listed.reference.clone()),
+                    None => {
+                        entered = Some(candidate.reference.clone());
+                        candidates.push(candidate);
+                    }
+                }
+            }
+            Ok(DrafterList {
+                candidates,
+                entered,
+            })
+        })
+    }
+
+    /// Built-in MTP + on-disk folder drafters from headers alone (no assessment / Hub).
+    async fn short_circuit_local_drafters(
+        &self,
+        target: &DrafterTarget,
+        other: Option<&str>,
+    ) -> Result<DrafterList, InventoryError> {
+        let mut candidates = self.local_folder_drafters_without_assess(target).await;
+        if material_has_embedded_mtp(&target.material) {
+            candidates.push(embedded_mtp_candidate());
+        }
+        let mut candidates = in_choice_order(candidates);
+        let mut entered = None;
+        if let Some(other) = other {
+            let local = Path::new(other.trim());
+            if !local.is_absolute() {
+                return Err(InventoryError::InvalidRequest(
+                    "Hugging Face Hub access is disabled in portable Magnitude builds. Use an absolute local GGUF path."
+                        .to_owned(),
+                ));
+            }
+            let candidate = self.other_drafter_local_only(target, other.trim()).await?;
+            let key = reference_key(&candidate.reference);
+            match candidates
+                .iter()
+                .find(|listed| reference_key(&listed.reference) == key)
+            {
+                Some(listed) => entered = Some(listed.reference.clone()),
+                None => {
+                    entered = Some(candidate.reference.clone());
+                    candidates.push(candidate);
+                }
+            }
+        }
+        Ok(DrafterList {
+            candidates,
+            entered,
+        })
+    }
+
+    /// Separate drafters beside the target on disk, classified from headers (no engine assess).
+    async fn local_folder_drafters_without_assess(
+        &self,
+        target: &DrafterTarget,
+    ) -> Vec<DrafterCandidate> {
+        let mut candidates = Vec::new();
+        for folder in &target.folders {
+            let (_, classified) = self.scan_local(&folder.path, DRAFTER_SCAN_DEPTH).await;
+            for group in classified {
+                if !matches!(group.role, CandidateFileRole::Drafter { .. }) {
+                    continue;
+                }
+                if group.group.files.len() != 1 {
+                    continue;
+                }
+                if !folder.admits(&group.group.primary().path) {
+                    continue;
+                }
+                let path = folder.path.join(&group.group.primary().path);
+                let size_bytes = group.group.size_bytes();
+                let method = speculative_method_from_drafter_role(&group.role);
+                candidates.push(DrafterCandidate {
+                    category: DrafterCategory::NextToModel,
+                    automatic: false,
+                    withheld_reason: None,
+                    name: file_name(&path),
+                    reference: DrafterReference::Local { path },
+                    label: "In this folder".to_owned(),
+                    size_bytes,
+                    lineage: DrafterLineage::Lineage,
+                    method: method.clone(),
+                    verdict: method.map_or(DrafterVerdict::None, |method| DrafterVerdict::Bound {
+                        method,
+                        memory_bytes: 0,
+                    }),
+                    on_this_computer: true,
+                });
+            }
+        }
+        candidates
+    }
+
+    /// Resolve an absolute local drafter path without Hub (portable entered-other).
+    async fn other_drafter_local_only(
+        &self,
+        _target: &DrafterTarget,
+        reference: &str,
+    ) -> Result<DrafterCandidate, InventoryError> {
+        let local = Path::new(reference);
+        if !local.is_absolute() {
+            return Err(InventoryError::InvalidRequest(
+                "Hugging Face Hub access is disabled in portable Magnitude builds. Use an absolute local GGUF path."
+                    .to_owned(),
+            ));
+        }
+        let inspection = magnitude_service_models::gguf::inspect(local).map_err(|error| {
+            InventoryError::InvalidRequest(format!("could not read drafter GGUF: {error}"))
+        })?;
+        let method = match inspection.tensors {
+            magnitude_service_models::gguf::GgufTensors::PredictionHead => {
+                Some(SpeculativeMethod::Mtp)
+            }
+            magnitude_service_models::gguf::GgufTensors::Model { embedded_mtp: true } => {
+                Some(SpeculativeMethod::Mtp)
+            }
+            magnitude_service_models::gguf::GgufTensors::Model { embedded_mtp: false } => None,
+        };
+        Ok(DrafterCandidate {
+            category: DrafterCategory::Other,
+            automatic: false,
+            withheld_reason: None,
+            reference: DrafterReference::Local {
+                path: local.to_path_buf(),
+            },
+            name: file_name(local),
+            label: "On this computer".to_owned(),
+            size_bytes: std::fs::metadata(local)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0),
+            lineage: DrafterLineage::None,
+            method: method.clone(),
+            verdict: method.map_or(DrafterVerdict::None, |method| DrafterVerdict::Bound {
+                method,
+                memory_bytes: 0,
+            }),
+            on_this_computer: true,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn catalog_drafter<'a>(
         &'a self,
@@ -4769,6 +5047,12 @@ impl ManagedModelCandidates {
     ) -> Result<DrafterCandidate, InventoryError> {
         let reference = reference.trim();
         let local = Path::new(reference);
+        if crate::portable::huggingface_hub_disabled() && !local.is_absolute() {
+            return Err(InventoryError::InvalidRequest(
+                "Hugging Face Hub access is disabled in portable Magnitude builds. Use an absolute local GGUF path."
+                    .to_owned(),
+            ));
+        }
         if local.is_absolute() {
             let material = self.local_drafter(local.to_path_buf())?;
             let lineage = lineage_kind(
@@ -5372,18 +5656,26 @@ impl ModelCandidates for ManagedModelCandidates {
                 }
                 DrafterCandidatesRequest::Model { model_id, other } => {
                     let context = self.assessor.model_context_choice(&model_id);
-                    (self.model_target(&model_id, Reach::Hub).await?, context, other)
+                    (
+                        self.model_target(&model_id, drafter_list_reach()).await?,
+                        context,
+                        other,
+                    )
                 }
             };
-            let list = self
-                .drafter_list(
+            let list = if crate::portable::huggingface_hub_disabled() {
+                self.drafter_list_hub_free(&target, context_choice, other.as_deref())
+                    .await?
+            } else {
+                self.drafter_list(
                     &target,
                     context_choice,
                     other.as_deref(),
                     false,
                     &InspectionProgress::silent(),
                 )
-                .await?;
+                .await?
+            };
             Ok(DrafterCandidatesResponse {
                 candidates: list.candidates,
                 entered: list.entered,
@@ -5916,6 +6208,54 @@ fn embedded_drafter_name(method: Option<&SpeculativeMethod>) -> String {
     match method {
         Some(SpeculativeMethod::Mtp) | None => "MTP heads".to_owned(),
         Some(method) => format!("{} heads", method_name(method)),
+    }
+}
+
+fn embedded_mtp_candidate() -> DrafterCandidate {
+    DrafterCandidate {
+        category: DrafterCategory::BuiltIn,
+        automatic: false,
+        withheld_reason: None,
+        reference: DrafterReference::Embedded,
+        name: embedded_drafter_name(Some(&SpeculativeMethod::Mtp)),
+        label: "Built into this model".to_owned(),
+        size_bytes: 0,
+        lineage: DrafterLineage::Exact,
+        method: Some(SpeculativeMethod::Mtp),
+        verdict: DrafterVerdict::Bound {
+            method: SpeculativeMethod::Mtp,
+            memory_bytes: 0,
+        },
+        on_this_computer: true,
+    }
+}
+
+fn material_has_embedded_mtp(material: &TargetMaterial) -> bool {
+    magnitude_service_models::gguf::inspect(material.primary())
+        .ok()
+        .is_some_and(|inspection| {
+            matches!(
+                inspection.tensors,
+                magnitude_service_models::gguf::GgufTensors::Model { embedded_mtp: true }
+            ) || inspection.nextn_predict_layers.is_some_and(|layers| layers > 0)
+        })
+}
+
+fn speculative_method_from_drafter_role(role: &CandidateFileRole) -> Option<SpeculativeMethod> {
+    let CandidateFileRole::Drafter { architecture } = role else {
+        return None;
+    };
+    let architecture = architecture.to_ascii_lowercase();
+    if architecture.contains("dflash2") {
+        Some(SpeculativeMethod::DFlash2)
+    } else if architecture.contains("dflash") {
+        Some(SpeculativeMethod::DFlash)
+    } else if architecture.contains("dspark") {
+        Some(SpeculativeMethod::DSpark)
+    } else if architecture.contains("lilicorr") {
+        Some(SpeculativeMethod::LiLiCorr)
+    } else {
+        Some(SpeculativeMethod::Mtp)
     }
 }
 

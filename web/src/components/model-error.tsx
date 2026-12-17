@@ -61,6 +61,11 @@ export const modelCommandNotice = (failure: LocalModelCommandFailure): NoticeCon
       case "model_instance_stopped": return {
         severity: "info", title: "Loading was stopped", description: "Load the model again when you’re ready.",
       }
+      case "drafter_shed_for_vram": return {
+        severity: "info",
+        title: "Loaded without Drafter",
+        description: "Not enough GPU memory (VRAM) for speculative decoding. Drafter was turned off so the model could load; enable it again after freeing VRAM or lowering context.",
+      }
       case "model_does_not_fit": return {
         title: "This model doesn’t fit this computer", description: "It needs more memory than this computer can provide. Choose a smaller model.",
       }
@@ -72,8 +77,17 @@ export const modelCommandNotice = (failure: LocalModelCommandFailure): NoticeCon
       }
     }
   }
-  if (Option.isSome(failure.rejection) && failure.rejection.value.code === "memory_shortage") return {
-    title: MEMORY_SHORTAGE_TITLE, description: "Quit apps you aren’t using, or choose a smaller model.",
+  if (Option.isSome(failure.rejection) && failure.rejection.value.code === "memory_shortage") {
+    const message = failure.rejection.value.message.trim()
+    const gpu = /GPU memory|VRAM/i.test(message)
+    return {
+      title: gpu ? "Not enough GPU memory right now" : MEMORY_SHORTAGE_TITLE,
+      description: message.length > 0
+        ? message.replace(/^Not enough GPU memory \(VRAM\) right now\.\s*/i, "").replace(/^Not enough system memory right now\.\s*/i, "")
+        : gpu
+          ? "Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context."
+          : "Quit apps you aren’t using, or choose a smaller model.",
+    }
   }
   if (failure.operation === "load" && Option.isSome(failure.rejection) && !failure.rejection.value.retryable) return {
     title: "This model couldn’t load", description: "It can’t run on this computer with this version of Magnitude. Choose another model.",

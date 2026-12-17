@@ -22,6 +22,7 @@ import {
 } from "@magnitudedev/providers/client"
 import { PROVIDER_ID as LOCAL_PROVIDER_ID } from "@magnitudedev/icn/provider"
 import { LocalProviderOfferings } from "./local-provider-offerings"
+import { isPortableRuntime } from "./portable"
 import { makeServiceOperationCoordinator } from "./service-operation-coordinator"
 
 class ProviderContractViolation extends Data.TaggedError("ProviderContractViolation")<{
@@ -274,9 +275,16 @@ export const ProviderModelCatalogLive: Layer.Layer<
     )
   })
 
+  const portable = isPortableRuntime(process.env)
+
   const refreshNow = (force: boolean, providerId: Option.Option<ProviderId>) =>
     lock.withPermits(1)(Effect.gen(function* () {
       yield* beginRefresh
+      // Portable: no cloud provider catalog HTTP — local offerings still merge in `state`.
+      if (portable) {
+        yield* publish([], [], [])
+        return
+      }
       const result = yield* (force
         ? client.catalogs.refresh(Option.getOrUndefined(providerId))
         : client.catalogs.list).pipe(

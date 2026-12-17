@@ -43,6 +43,12 @@ export function useDrafters(target: DrafterTarget, selection: DrafterSelection) 
   const listed = useAtomValue(client.Models.ListDrafterCandidates({ target, other: Option.none() })).result
   const checked = useAtomValue(client.Models.ListDrafterCandidates({ target, other: reference })).result
   const candidates = Result.isSuccess(listed) ? listed.value.candidates : null
+  const listError = Result.isFailure(listed)
+    ? Option.match(Cause.failureOption(listed.cause), {
+      onNone: () => "Magnitude couldn’t list drafters for this model.",
+      onSome: error => candidateErrorNotice(error).description ?? "Magnitude couldn’t list drafters for this model.",
+    })
+    : null
   const entered: EnteredDrafter = Option.isNone(reference) ? { _tag: "Idle" }
     : Result.isSuccess(checked) && !checked.waiting ? { _tag: "Checked", entered: checked.value.entered }
     : Result.isFailure(checked) ? { _tag: "Failed", message: Option.match(Cause.failureOption(checked.cause), { onNone: () => "Check the reference, then try again.", onSome: error => candidateErrorNotice(error).description ?? "Check the reference, then try again." }) }
@@ -58,7 +64,7 @@ export function useDrafters(target: DrafterTarget, selection: DrafterSelection) 
     : entered._tag === "Checked" ? entered.entered : Option.none<DrafterCandidate>()
   const chosen = selection._tag === "None" ? Option.none<DrafterCandidate>()
     : Option.isSome(picked) && drafterCandidateSelectable(picked.value) && usableHere(picked.value) ? picked : preselected
-  return { candidates, failed: Result.isFailure(listed), entered, chosen }
+  return { candidates, failed: Result.isFailure(listed), listError, entered, chosen }
 }
 
 /** What to send for a selection: the preselection stays `Auto`, so the service keeps choosing it. */
@@ -153,19 +159,21 @@ function OtherDrafter({ other, check }: { other: EnteredDrafter; check: (referen
  * prefers them, then the drafter the user entered, no drafter, and a way to enter another.
  */
 export function DrafterPicker({ target, selection, onSelect }: { target: DrafterTarget; selection: DrafterSelection; onSelect: (selection: DrafterSelection) => void }) {
-  const { candidates, entered, chosen } = useDrafters(target, selection)
-  if (candidates === null) return <p role="status" className="flex items-center gap-1.5 text-xs text-slate-500"><CircleNotchIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />Finding drafters…</p>
+  const { candidates, listError, entered, chosen } = useDrafters(target, selection)
+  const loading = candidates === null && listError === null
   const extra = selection._tag === "Candidate" ? [selection.candidate] : entered._tag === "Checked" ? Option.toArray(entered.entered) : []
   const localOnly = (candidate: DrafterCandidate) =>
     candidate.reference._tag === "Embedded"
     || candidate.reference._tag === "Local"
     || (candidate.onThisComputer && drafterCandidateDownloadBytes(candidate) === 0)
-  const source = PORTABLE_CLI_UI ? candidates.filter(localOnly) : candidates
+  const source = PORTABLE_CLI_UI ? (candidates ?? []).filter(localOnly) : (candidates ?? [])
   const listed = [...source, ...extra.filter(candidate => (!PORTABLE_CLI_UI || localOnly(candidate)) && !source.some(listedCandidate => drafterKey(listedCandidate) === drafterKey(candidate)))]
   const chosenKey = Option.map(chosen, drafterKey)
   const recommended = Option.map(preselectedDrafterCandidate(source), drafterKey)
   return <div>
     {PORTABLE_CLI_UI && <p className="mb-2 text-xs text-slate-500">Only drafters already on this computer. Hugging Face downloads are disabled.</p>}
+    {loading && <p role="status" className="mb-2 flex items-center gap-1.5 text-xs text-slate-500"><CircleNotchIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />Finding drafters…</p>}
+    {listError && <p role="alert" className="mb-2 text-xs text-red-600 dark:text-red-400">{listError}</p>}
     <div role="radiogroup" aria-label="Drafter" className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-750 dark:border-slate-750 dark:bg-slate-850">
       {listed.map(candidate => <CandidateRow key={drafterKey(candidate)} candidate={candidate} checked={Option.contains(chosenKey, drafterKey(candidate))}
         recommended={Option.contains(recommended, drafterKey(candidate))} onSelect={() => onSelect({ _tag: "Candidate", candidate })} />)}
@@ -174,8 +182,10 @@ export function DrafterPicker({ target, selection, onSelect }: { target: Drafter
         <span className="flex-1"><span className="block font-medium">No drafter</span><span className="mt-0.5 block text-xs text-slate-500">Generates one token at a time, without speculative decoding</span></span>
       </button>
     </div>
-    {!PORTABLE_CLI_UI && <OtherDrafter other={entered} check={reference => onSelect({ _tag: "Entered", reference })} />}
-    {PORTABLE_CLI_UI && listed.length === 0 && <p className="mt-2 text-xs text-slate-500">No local drafter found for this model.</p>}
+    <OtherDrafter other={entered} check={reference => onSelect({ _tag: "Entered", reference })} />
+    {PORTABLE_CLI_UI && !loading && listed.length === 0 && entered._tag === "Idle" && (
+      <p className="mt-2 text-xs text-slate-500">No built-in or on-disk drafter listed. Paste a local GGUF path above to use one.</p>
+    )}
   </div>
 }
 
@@ -221,8 +231,10 @@ export function DrafterDialog({ model, bits, onClose, onChoose }: {
 }) {
   const target: DrafterTarget = { _tag: "Model", modelId: model.modelId }
   const [selection, setSelection] = useState(() => attachedSelection(model))
-  const { chosen, candidates } = useDrafters(target, selection)
+  const { chosen, candidates, listError } = useDrafters(target, selection)
   const turningOff = Option.isNone(chosen) && Option.isSome(model.drafter)
+  // Allow confirming None while the list is still loading; block other confirms until listed or failed.
+  const canConfirm = selection._tag === "None" || candidates !== null || listError !== null
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
       <DialogTitle className="font-heading text-base font-semibold">Drafter for {model.presentation.displayName}{bits > 0 && <span className="font-normal text-slate-500"> · {bits}-bit</span>}</DialogTitle>
@@ -230,7 +242,7 @@ export function DrafterDialog({ model, bits, onClose, onChoose }: {
       <DrafterPicker target={target} selection={selection} onSelect={setSelection} />
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button disabled={candidates === null} variant={turningOff ? "outline" : "default"} onClick={() => { onChoose(drafterChoice(selection, chosen)); onClose() }}>{dialogAction(model, selection, chosen)}</Button>
+        <Button disabled={!canConfirm} variant={turningOff ? "outline" : "default"} onClick={() => { onChoose(drafterChoice(selection, chosen)); onClose() }}>{dialogAction(model, selection, chosen)}</Button>
       </div>
     </DialogContent>
   </Dialog>

@@ -244,7 +244,33 @@ fn otlp_endpoints() -> Option<OtlpEndpoints> {
             .as_deref()
             .map(|base| signal_endpoint(base, "logs"))
     })?;
+    // OTLP may only leave the process for loopback collectors — never a remote host.
+    if !is_loopback_otlp_endpoint(&traces) || !is_loopback_otlp_endpoint(&logs) {
+        eprintln!(
+            "OTLP export disabled: endpoints must be loopback (got traces={traces}, logs={logs})"
+        );
+        return None;
+    }
     Some(OtlpEndpoints { traces, logs })
+}
+
+/// Accepts only localhost / 127.0.0.0/8 / ::1 OTLP HTTP endpoints.
+fn is_loopback_otlp_endpoint(endpoint: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(addr) = host.parse::<std::net::IpAddr>() {
+        return addr.is_loopback();
+    }
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
 }
 
 fn signal_endpoint(base: &str, signal: &str) -> String {
@@ -402,6 +428,16 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345678";
+
+    #[test]
+    fn otlp_endpoints_accept_only_loopback() {
+        assert!(is_loopback_otlp_endpoint("http://127.0.0.1:27686/v1/traces"));
+        assert!(is_loopback_otlp_endpoint("http://localhost:4318/v1/logs"));
+        assert!(is_loopback_otlp_endpoint("http://[::1]:4318/v1/traces"));
+        assert!(!is_loopback_otlp_endpoint("http://otel.example.com:4318/v1/traces"));
+        assert!(!is_loopback_otlp_endpoint("http://10.0.0.5:4318/v1/traces"));
+        assert!(!is_loopback_otlp_endpoint("not-a-url"));
+    }
 
     #[test]
     fn hugging_face_tokens_and_bearer_credentials_are_masked() {

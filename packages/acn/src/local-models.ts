@@ -47,6 +47,7 @@ import {
   type UnsupportedLocalModel,
 } from "@magnitudedev/acn-protocol"
 import { IcnDownloads, IcnHardware, IcnInstances, IcnModelAssessments } from "@magnitudedev/icn"
+import { ObservedDecodeSpeeds, withObservedPerformance } from "./observed-decode-speed"
 import type {
   DrafterVerdict as NativeDrafterVerdict,
   MeasurementState,
@@ -270,6 +271,7 @@ export const coordinatedAssessment = (
   snapshot: ModelAssessmentsSnapshot,
   modelId: ModelId,
   memoryDomainFold: MemoryDomainFold = identityMemoryDomainFold,
+  observedTokensPerSecond?: number,
 ): CoordinatedLocalModelAssessment | undefined => {
   const domain = snapshot.models
   if (domain._tag === "Pending") return undefined
@@ -282,7 +284,10 @@ export const coordinatedAssessment = (
     ? { _tag: "Dropped" }
     : {
         _tag: "Assessed",
-        assessment: projectAssessment(snapshot, assessment, memoryDomainFold),
+        assessment: withObservedPerformance(
+          projectAssessment(snapshot, assessment, memoryDomainFold),
+          observedTokensPerSecond,
+        ),
         capabilities: capabilities.value,
         drafter: assessment._tag === "Unsupported" ? undefined : productDrafterVerdict(assessment.drafter),
         drafterWithheld: Option.getOrElse(entry.state.drafterWithheld, () => false),
@@ -749,7 +754,7 @@ export class LocalModels extends Context.Tag("LocalModels")<LocalModels, LocalMo
 export const LocalModelsLive: Layer.Layer<
   LocalModels,
   never,
-  LocalModelSources | IcnModelAssessments | IcnHardware | IcnInstances | IcnDownloads | CustomModels
+  LocalModelSources | IcnModelAssessments | IcnHardware | IcnInstances | IcnDownloads | CustomModels | ObservedDecodeSpeeds
 > = Layer.scoped(LocalModels, Effect.gen(function* () {
   const sources = yield* LocalModelSources
   const assessments = yield* IcnModelAssessments
@@ -757,6 +762,7 @@ export const LocalModelsLive: Layer.Layer<
   const instances = yield* IcnInstances
   const downloads = yield* IcnDownloads
   const customModels = yield* CustomModels
+  const observedSpeeds = yield* ObservedDecodeSpeeds
   const project = Effect.gen(function* () {
     const source = yield* sources.state
     const assessment = (yield* assessments.get).state
@@ -764,7 +770,16 @@ export const LocalModelsLive: Layer.Layer<
     const runtime = (yield* instances.get).instances
     const config = yield* customModels.get
     const nativeDownloads = (yield* downloads.get).state.downloads
-    return projectLocalModels({ source, assessment, runtime, config, downloads: nativeDownloads, memoryDomainFold })
+    const observed = yield* observedSpeeds.get
+    return projectLocalModels({
+      source,
+      assessment,
+      runtime,
+      config,
+      downloads: nativeDownloads,
+      memoryDomainFold,
+      observedSpeeds: observed,
+    })
   })
   const projection = yield* materializeProjection({
     project,
@@ -780,6 +795,7 @@ export const LocalModelsLive: Layer.Layer<
       instances.changes.pipe(Stream.map(() => undefined)),
       downloads.changes.pipe(Stream.map(() => undefined)),
       customModels.changes.pipe(Stream.map(() => undefined)),
+      observedSpeeds.changes.pipe(Stream.map(() => undefined)),
     ], { concurrency: "unbounded" }),
     equivalent: dataEquivalence(),
   })
@@ -798,11 +814,15 @@ export interface LocalModelsInputs {
   readonly config: CustomModelsConfig
   readonly downloads: readonly ModelDownload[]
   readonly memoryDomainFold?: MemoryDomainFold
+  /** Latest finished-generation decode rates, keyed by canonical local model id. */
+  readonly observedSpeeds?: ReadonlyMap<string, { readonly tokensPerSecond: number }>
 }
 
 export const projectLocalModels = (inputs: LocalModelsInputs): LocalModelsState => {
   const { source, assessment, runtime, config, downloads } = inputs
   const memoryDomainFold = inputs.memoryDomainFold ?? identityMemoryDomainFold
+  const observedSpeeds = inputs.observedSpeeds
+  const observedRate = (modelId: string) => observedSpeeds?.get(modelId)?.tokensPerSecond
   const exploreById = new Map(source.exploreModels.map((entry) => [entry.id as string, entry] as const))
   const localById = new Map(source.localModels.map((entry) => [entry.id as string, entry] as const))
   const hiddenIds = new Set<string>(source.hiddenModels.map((entry) => entry.id))
@@ -836,12 +856,15 @@ export const projectLocalModels = (inputs: LocalModelsInputs): LocalModelsState 
     if (hiddenIds.has(exploreEntry.id)) continue
     const localEntry = localById.get(exploreEntry.id)
     if (localEntry !== undefined) {
-      const row = projectPresentLocalModel(buildInputs(localEntry, coordinatedAssessment(assessment, localEntry.id, memoryDomainFold)))
+      const row = projectPresentLocalModel(buildInputs(
+        localEntry,
+        coordinatedAssessment(assessment, localEntry.id, memoryDomainFold, observedRate(localEntry.id)),
+      ))
       if (Option.isSome(row)) exploreRows.push(row.value)
     } else {
       const row = projectUninstalledExploreModel(
         exploreEntry,
-        coordinatedAssessment(assessment, exploreEntry.id, memoryDomainFold),
+        coordinatedAssessment(assessment, exploreEntry.id, memoryDomainFold, observedRate(exploreEntry.id)),
         modelDownloadsFor(exploreEntry.id, downloads),
         configuredDrafterChoice(config, exploreEntry.id),
         configuredContextChoice(config, exploreEntry.id),
@@ -852,10 +875,16 @@ export const projectLocalModels = (inputs: LocalModelsInputs): LocalModelsState 
 
   const nonExploreInputs = source.localModels
     .filter((entry) => !exploreById.has(entry.id))
-    .map((entry) => buildInputs(entry, coordinatedAssessment(assessment, entry.id, memoryDomainFold)))
+    .map((entry) => buildInputs(
+      entry,
+      coordinatedAssessment(assessment, entry.id, memoryDomainFold, observedRate(entry.id)),
+    ))
 
   const allLocalInputs = source.localModels.map((entry) =>
-    buildInputs(entry, coordinatedAssessment(assessment, entry.id, memoryDomainFold)))
+    buildInputs(
+      entry,
+      coordinatedAssessment(assessment, entry.id, memoryDomainFold, observedRate(entry.id)),
+    ))
 
   return {
     preparation: projectLocalModelPreparation(source, assessment),

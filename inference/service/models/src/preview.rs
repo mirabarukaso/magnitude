@@ -873,7 +873,7 @@ pub(crate) fn hub_proxy_auth_required() -> InventoryError {
     }
 }
 
-fn huggingface_hub_disabled() -> bool {
+pub(crate) fn huggingface_hub_disabled() -> bool {
     matches!(
         std::env::var("MAGNITUDE_PORTABLE")
             .ok()

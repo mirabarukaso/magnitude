@@ -301,8 +301,12 @@ async fn run(command: Command) -> anyhow::Result<()> {
             let shutdown_tx = Arc::new(shutdown_tx);
             let mut state = AppState::new()
                 .with_shutdown(shutdown_rx.clone())
-                .with_model_downloads(Arc::new(runtime.clone()))
-                .with_hugging_face_catalog(Arc::new(runtime.clone()))
+                .with_model_downloads(Arc::new(runtime.clone()));
+            // Portable / hub-disabled builds expose no Hugging Face discovery surface.
+            if !magnitude_service_server::portable::huggingface_hub_disabled() {
+                state = state.with_hugging_face_catalog(Arc::new(runtime.clone()));
+            }
+            state = state
                 .with_model_candidates(Arc::new(runtime.clone()))
                 .with_identity(ServerIdentity {
                     instance_id: instance_id.clone(),

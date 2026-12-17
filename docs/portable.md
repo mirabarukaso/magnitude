@@ -13,6 +13,8 @@ Comparison with `main`: see the root [README](../README.md).
 | Local GGUF models from configured directories | Hub search / pull / OAuth |
 | OpenAI-compatible `/inference/v1` | Hosted auto-update checks against magnitude.dev |
 | Local engine via Installation (`MAGNITUDE_ICN_PATH`) | Fetching ICN binaries from GitHub Releases |
+| Non-HF web search (e.g. Exa) when configured | Cloud provider catalog refresh / cloud inference gateways |
+| OTLP export to **loopback only** | OTLP (or any Hub/download) to remote hosts |
 
 The service binary (`magnitude-service`) embeds the web UI at compile time. CLI `serve` starts that service; you need both in the package.
 
@@ -103,6 +105,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 | `MAGNITUDE_PORTABLE=1` | Force portable gates (no external discovery, no HF Hub, manual model work) |
 | `MAGNITUDE_MANUAL_MODEL_WORK=1` | Idle assessment / enrichment / download resume until requested |
 | `MAGNITUDE_DISABLE_HF_HUB=1` | Engine refuses Hugging Face Hub HTTP |
+| `MAGNITUDE_OTEL` / `MAGNITUDE_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_*` | OTLP export; **loopback hosts only** (non-local endpoints are ignored) |
 | `MAGNITUDE_ICN_PATH` | Local engine `installation.json` (no GitHub Release fetch) |
 | `MAGNITUDE_DISABLE_EXTERNAL_MODEL_DISCOVERY=1` | Disable external model-dir scanning only |
 | `MAGNITUDE_STATE_DIR` | Optional override for `<data>\state` |
@@ -114,12 +117,14 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 - **No first-run “Start with a model”** onboarding screen on this branch.
 - **No Hugging Face:** CLI/ACN/engine reject hub search, pull, login, and OAuth.
 - **No Explore / recommend / families** on this branch.
-- **Assessment / Measure:**
-  - Unassessed rows show **Measure** (not Load). Click **Measure** to run on-demand `assess_one`.
-  - While the Measure RPC is in flight the row shows **Measuring…**; when it finishes, the row shows **Load** (standing hardware `Pending` no longer keeps Measuring).
-  - Changing VRAM/RAM rebuilds the assessment environment; assessed rows return to **Measure** for a fresh pass.
-  - Progress: serve console `[portable] Measure RPC …` (ACN) and `[portable] assess_one …` / `assess run_attempt …` (engine, echoed under portable). Copy also in `.magnitude/logs/inference.log`.
-  - `magnitude models assess` still writes `run-model-work` to start the background pool for the whole library.
+- **Assessment / Measure / first Load:**
+  - **Measure** is a fast **fit check** (`assess_one`): memory placement / DoesNotFit. It is not the full hardware benchmark.
+  - While Measure runs the row shows **Measuring…**; when it finishes → **Load**. Speed may say **After first load** until decode estimates exist.
+  - Measure also **nudges** the standing hardware measurement job so it can finish in the background before you click Load.
+  - **First Load** (cold machine) does the heavy one-time work: wait for hardware figures → compile kernels → optimize → load weights. Later loads skip that wait. Settings shows `Waiting for hardware measurements` then `Compiling kernels` / `Optimizing model` / etc.
+  - Changing VRAM/RAM rebuilds assessments → row returns to **Measure**.
+  - Progress: serve console `[portable] Measure RPC …` / `assess_one …`; hardware nudge logged too. Copy in `.magnitude/logs/inference.log`.
+  - `magnitude models assess` still writes `run-model-work` for the whole-library background pool.
 - **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load.
 - **Context:** portable UI and `setModelContext` allow any ladder rung; `fits` is advisory (“May not fit”), not a write lock.
 - **Projector / chat template:** Auto / None / Path (and Off for template); Path uses a local file picker in the browser UI.
@@ -137,6 +142,8 @@ No Explore page, no Popular on Hugging Face, no Desktop chrome, no Start-with-a-
 
 ## OpenAI / llama-compatible API
 
+Full route list, request fields, and **JSON / SSE examples**: [openai-api.md](./openai-api.md).
+
 Base URL (loopback by default; port from `MAGNITUDE_PORT` / config / allocation):
 
 ```text
@@ -148,7 +155,7 @@ http://127.0.0.1:<port>/inference/v1
 | `GET /health` | Service health |
 | `GET /inference/v1/models` | Ready local models; Fits served context when assessed, else provisional inventory / Fixed / GGUF max. Assessed DoesNotFit / Unsupported are omitted from this list |
 | `GET /props` and `GET /inference/props` | llama.cpp-style `{ n_ctx, total_slots, model, model_path, default_generation_settings.n_ctx }` |
-| `POST /inference/v1/chat/completions` | Chat completions against a loadable local model |
+| `POST /inference/v1/chat/completions` | Chat completions against a loadable local model (JSON + stream) |
 
 Field tips for clients that ignore `context_length` on `/models` and only read `/props` when `/models` fails: prefer `data[].context_length` (or `top_provider.context_length`) when `/models` succeeds, or use `/props` `n_ctx`. Per-model projector / chat-template / thinking defaults apply as configured in the UI.
 

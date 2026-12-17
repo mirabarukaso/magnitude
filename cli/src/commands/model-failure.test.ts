@@ -39,6 +39,6 @@ describe("a model that failed to load", () => {
       },
     })
     const detail = renderModelDetail({ model, models: [model], hardware: makeHardware(), drafters: { _tag: "NotApplicable" }, hidden: false })
-    expect(detail).toContain("Failed - Not enough GPU memory right now. This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Close other apps or services using the GPU, or choose a smaller model.")
+    expect(detail).toContain("Failed - Not enough GPU memory right now. This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded")
   })
 })

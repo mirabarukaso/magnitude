@@ -18,7 +18,7 @@ use magnitude_service_contracts::InventoryError;
 use magnitude_service_contracts::models::{
     AssessmentEnvironmentId, ContextChoice, DrafterWithheldReason, ExploreCatalog, ExploreModel,
     LocalModel,
-    LocalModelState, LocalModels, MeasurementState, ModelAssessment, ModelAssessmentDomainSnapshot,
+    LocalModelState, LocalModels, MeasurementState, ModelAssessmentDomainSnapshot,
     ModelAssessmentEntry, ModelAssessmentEntryState, ModelAssessmentSubject, ModelAssessments,
     ModelAssessmentsInvalidation, ModelAssessmentsSnapshot, ModelFailure as DomainModelFailure,
     ModelId, ServingProfile,
@@ -637,6 +637,15 @@ impl HostDevice {
         }
     }
 
+    /// Try to take a share without waiting. `Ok(None)` means this host needs no device share.
+    /// `Err(())` means a measurement job holds the device (caller should not block).
+    fn try_share(&self) -> Result<Option<DeviceShare>, ()> {
+        match &self.device {
+            None => Ok(None),
+            Some(device) => device.try_share().map(Some).ok_or(()),
+        }
+    }
+
     /// Note the pool's state `current`, where the device is the host's cores.
     fn observe(&self, current: &AssessmentPoolCurrent) {
         if self.device.is_some() {
@@ -806,7 +815,7 @@ impl ManagedModelAssessments {
     /// Does not start the background pool. Skips the drafter-fit wait so portable Load can proceed
     /// without enrichment.
     pub async fn assess_one(&self, model_id: &ModelId) -> Result<(), InventoryError> {
-        eprintln!("[portable] assess_one begin model={model_id}");
+        crate::portable::console(format!("measure {model_id}…"));
         tracing::info!(model.id = %model_id, "portable assess_one begin");
         let local = self.local.list_local().await?;
         let model = local
@@ -816,9 +825,7 @@ impl ManagedModelAssessments {
             .find(|model| model.model_id == *model_id)
             .ok_or_else(|| InventoryError::NotFound(model_id.to_string()))?;
         let LocalModelState::Ready { model: ready, .. } = &model.state else {
-            eprintln!(
-                "[portable] assess_one skip model={model_id}: local state is not Ready"
-            );
+            crate::portable::console(format!("measure {model_id}: skipped (not Ready)"));
             tracing::info!(model.id = %model_id, "portable assess_one skipped: not Ready");
             return Ok(());
         };
@@ -845,7 +852,7 @@ impl ManagedModelAssessments {
                         )
                 });
             if settled {
-                eprintln!("[portable] assess_one already settled model={model_id}");
+                crate::portable::console(format!("measure {model_id}: already assessed"));
                 tracing::info!(model.id = %model_id, "portable assess_one already settled");
                 return Ok(());
             }
@@ -866,10 +873,6 @@ impl ManagedModelAssessments {
             target.entry.state,
             ModelAssessmentEntryState::Assessing
         );
-        eprintln!(
-            "[portable] assess_one publish model={model_id} assessing={assessing} has_work={}",
-            work.is_some()
-        );
         tracing::info!(
             model.id = %model_id,
             assessing,
@@ -880,26 +883,25 @@ impl ManagedModelAssessments {
         if assessing
             && let Some(work) = work
         {
-            eprintln!("[portable] assess_one run_attempt model={model_id}");
             tracing::info!(model.id = %model_id, "portable assess_one run_attempt");
             if let Some(outcome) = self.run_attempt(work).await {
                 let ok = outcome.result.is_ok();
-                eprintln!("[portable] assess_one outcome model={model_id} ok={ok}");
+                crate::portable::console(format!(
+                    "measure {model_id}: {}",
+                    if ok { "fits" } else { "failed" }
+                ));
                 tracing::info!(model.id = %model_id, ok, "portable assess_one outcome");
                 self.publish_outcome(outcome);
             } else {
-                eprintln!("[portable] assess_one run_attempt returned no outcome model={model_id}");
+                crate::portable::console(format!("measure {model_id}: no outcome"));
                 tracing::warn!(model.id = %model_id, "portable assess_one run_attempt returned no outcome");
             }
         } else if !assessing {
-            eprintln!(
-                "[portable] assess_one no Assessing work (dropped/unsupported) model={model_id}"
-            );
+            crate::portable::console(format!("measure {model_id}: dropped or unsupported"));
         } else {
-            eprintln!("[portable] assess_one Assessing without work model={model_id}");
+            crate::portable::console(format!("measure {model_id}: assessing without work"));
             tracing::warn!(model.id = %model_id, "portable assess_one Assessing without work");
         }
-        eprintln!("[portable] assess_one end model={model_id}");
         tracing::info!(model.id = %model_id, "portable assess_one end");
         Ok(())
     }
@@ -1128,24 +1130,15 @@ impl ManagedModelAssessments {
     /// Execute one assessment attempt (after admission / concurrency control), sharing the host's
     /// device where it is measured.
     async fn run_attempt(&self, item: AssessmentWork) -> Option<AssessmentOutcome> {
-        eprintln!(
-            "[portable] assess run_attempt waiting for device share key={}",
-            item.key.0
-        );
+        tracing::debug!(key = %item.key.0, "portable assess run_attempt waiting for device share");
         let _share = self.host.share().await;
-        eprintln!(
-            "[portable] assess run_attempt assessing key={}",
-            item.key.0
-        );
+        tracing::debug!(key = %item.key.0, "portable assess run_attempt assessing");
         let key = item.key.clone();
         Some(
             tokio::time::timeout(MODEL_ASSESSMENT_TIMEOUT, self.assessor.assess(item))
                 .await
                 .unwrap_or_else(|_| {
-                    eprintln!(
-                        "[portable] assess run_attempt deadline expired key={}",
-                        key.0
-                    );
+                    tracing::warn!(key = %key.0, "portable assess run_attempt deadline expired");
                     Err(InventoryError::ModelOperation {
                         code: "assessment_deadline".to_owned(),
                         message: "model assessment target deadline expired".to_owned(),
@@ -1425,7 +1418,7 @@ pub(crate) fn background_assessment_concurrency() -> usize {
 mod tests {
     use super::*;
     use magnitude_service_contracts::models::{
-        ModelPackageId, ModelServingConfiguration, ServableModelBundle,
+        ModelAssessment, ModelPackageId, ModelServingConfiguration, ServableModelBundle,
     };
     use std::path::PathBuf;
 

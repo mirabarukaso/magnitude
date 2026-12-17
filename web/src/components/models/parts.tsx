@@ -48,12 +48,19 @@ export function LabMark({ lab, className = "size-8" }: { lab: ModelLab | undefin
 export const labByName = (name: string | null) => name === null ? undefined : modelLabs.find(lab => lab.name === name)
 
 /** What to say for a quant with no speed yet: it is still being measured, or it does not fit. */
-export const fitLabel = (quant: QuantView) => quant.measuring ? "Measuring…" : quant.fits ? "Speed unavailable" : "Doesn’t fit"
+export const fitLabel = (quant: QuantView) => quant.measuring ? "Measuring…" : quant.fits ? "After first load" : "Doesn’t fit"
 
 /** An estimate, so it stays small and muted. */
 export function Speed({ quant }: { quant: QuantView }) {
-  if (!quant.fits || quant.speed === null) return <span className="text-xs text-slate-500">{fitLabel(quant)}</span>
-  return <span title={`Estimated decode speed in a long agent conversation.${quant.phrase ? ` ${quant.phrase}.` : ""}`} className="whitespace-nowrap text-xs tabular-nums text-slate-500">{formatEstSpeed(quant.speed)}</span>
+  if (!quant.fits || quant.speed === null) {
+    return <span
+      className="text-xs text-slate-500"
+      title={quant.fits
+        ? "Decode speed appears after the first generation finishes (or after hardware measurement publishes an estimate)."
+        : undefined}
+    >{fitLabel(quant)}</span>
+  }
+  return <span title={`Decode speed for this machine.${quant.phrase ? ` ${quant.phrase}.` : ""}`} className="whitespace-nowrap text-xs tabular-nums text-slate-500">{formatEstSpeed(quant.speed)}</span>
 }
 
 /** Context, with a quiet icon + ActionTooltip when custom or limited by this machine. */
