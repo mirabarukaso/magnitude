@@ -27,6 +27,11 @@ export interface BuildInferenceInput {
   readonly profile: InferenceBuildProfile
   /** Print successful compiler diagnostics, or retain them only for a failed build. */
   readonly diagnostics: "all" | "errors"
+  /**
+   * When `profile` is `release`, keep `target/release-<host>/` and let Cargo incremental-link.
+   * Official publish builds leave this unset (clean target every time). Portable iteration sets it.
+   */
+  readonly incremental?: boolean
 }
 
 /** The service binary and the files of its installation's `bin/` and `runtime/` directories. */
@@ -307,12 +312,13 @@ export const buildInference = ({
   host,
   profile,
   diagnostics,
+  incremental = false,
 }: BuildInferenceInput): Effect.Effect<InferenceBuild, InferenceBuildFailed, CommandExecutor.CommandExecutor | FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const release = profile === "release"
     const targetDirectory = resolve(INFERENCE_ROOT, "target", `release-${host.id}`)
-    if (release) {
+    if (release && !incremental) {
       yield* fs.remove(targetDirectory, { recursive: true, force: true }).pipe(
         Effect.mapError((cause) => new InferenceBuildFailed({ message: `unable to clean ${targetDirectory}: ${String(cause)}` })),
       )

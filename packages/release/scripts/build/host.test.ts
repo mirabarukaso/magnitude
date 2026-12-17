@@ -11,6 +11,8 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/darwin-x64"),
       skipDesktopLifecycle: false,
       skipDesktop: false,
+      incrementalInference: false,
+      portableOnly: false,
     })
     expect(parseHostBuildArgs(["windows-arm64-msvc", "catalog-inputs", "release/windows-arm64-msvc"])).toEqual({
       hostId: "windows-arm64-msvc",
@@ -18,6 +20,8 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/windows-arm64-msvc"),
       skipDesktopLifecycle: false,
       skipDesktop: false,
+      incrementalInference: false,
+      portableOnly: false,
     })
   })
 
@@ -28,6 +32,8 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/darwin-x64"),
       skipDesktopLifecycle: true,
       skipDesktop: false,
+      incrementalInference: false,
+      portableOnly: false,
     })
     expect(parseHostBuildArgs(["--skip-desktop-lifecycle", "darwin-arm64"])).toEqual({
       hostId: "darwin-arm64",
@@ -35,6 +41,8 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/darwin-arm64"),
       skipDesktopLifecycle: true,
       skipDesktop: false,
+      incrementalInference: false,
+      portableOnly: false,
     })
   })
 
@@ -45,6 +53,8 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/windows-x64-msvc"),
       skipDesktopLifecycle: false,
       skipDesktop: true,
+      incrementalInference: false,
+      portableOnly: false,
     })
     expect(parseHostBuildArgs(["--skip-desktop", "--skip-desktop-lifecycle", "windows-arm64-msvc"])).toEqual({
       hostId: "windows-arm64-msvc",
@@ -52,6 +62,27 @@ describe("parseHostBuildArgs", () => {
       outputRoot: resolve("release/windows-arm64-msvc"),
       skipDesktopLifecycle: true,
       skipDesktop: true,
+      incrementalInference: false,
+      portableOnly: false,
+    })
+  })
+
+  it("supports --incremental-inference and --portable-only", () => {
+    expect(parseHostBuildArgs([
+      "windows-x64-msvc",
+      "catalog-inputs",
+      "release/windows-x64-msvc",
+      "--skip-desktop",
+      "--incremental-inference",
+      "--portable-only",
+    ])).toEqual({
+      hostId: "windows-x64-msvc",
+      catalogRoot: resolve("catalog-inputs"),
+      outputRoot: resolve("release/windows-x64-msvc"),
+      skipDesktopLifecycle: false,
+      skipDesktop: true,
+      incrementalInference: true,
+      portableOnly: true,
     })
   })
 

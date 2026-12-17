@@ -85,6 +85,12 @@ const LoadLocalModel = mutation(Rpcs.load, (client) => client.models.load, {
   synchronize: () => synchronizeCatalog,
 });
 
+const AssessLocalModel = mutation(Rpcs.assess, (client) => client.models.assess, {
+  scope: ({ modelId }) =>
+    Mutation.MutationScope(`local-model-assess:${modelId}`),
+  synchronize: () => synchronizeCatalog,
+});
+
 const StopActiveLocalModel = mutation(
   Rpcs.stop,
   (client) => client.models.stop,
@@ -271,6 +277,7 @@ export const Models = Group.make({
   AcknowledgeLocalModelSyncFailure,
   RemoveLocalModel,
   LoadLocalModel,
+  AssessLocalModel,
   StopActiveLocalModel,
   StopLocalModel,
   AddHuggingFaceModel,

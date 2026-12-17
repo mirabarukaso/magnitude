@@ -2,7 +2,9 @@ param(
   [ValidateSet('windows-x64-msvc', 'windows-arm64-msvc')][string]$HostId = 'windows-x64-msvc',
   [Parameter(Mandatory = $true)][string]$CatalogDirectory,
   [Parameter(Mandatory = $true)][string]$OutputDirectory,
-  [switch]$SkipDesktop
+  [switch]$SkipDesktop,
+  [switch]$IncrementalInference,
+  [switch]$PortableOnly
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -37,6 +39,7 @@ if (-not (Get-Command pwsh.exe -ErrorAction SilentlyContinue) -and -not (Get-Com
 
 # Node-API headers are a workspace dependency; the matching Windows import library
 # is a build input, never an installed application dependency.
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..'))
 $inputDirectory = Join-Path ([IO.Path]::GetTempPath()) ('magnitude-windows-build-' + [guid]::NewGuid())
 New-Item -ItemType Directory $inputDirectory | Out-Null
 $previousLibrary = $env:MAGNITUDE_NODE_LIBRARY
@@ -48,20 +51,31 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Could not determine the Node build version.' }
   $nodeArch = if ($HostId -eq 'windows-arm64-msvc') { 'win-arm64' } else { 'win-x64' }
   $nodeBase = "https://nodejs.org/download/release/v$nodeVersion"
+  $cacheDirectory = Join-Path $repoRoot ("inference\target\node-lib\v$nodeVersion-$nodeArch")
+  $cachedLibrary = Join-Path $cacheDirectory 'node.lib'
   $library = Join-Path $inputDirectory 'node.lib'
-  Invoke-WebRequest -UseBasicParsing "$nodeBase/$nodeArch/node.lib" -OutFile $library
-  $checksums = (Invoke-WebRequest -UseBasicParsing "$nodeBase/SHASUMS256.txt").Content
-  $checksumPattern = '(?m)^([a-f0-9]{64})\s+' + [regex]::Escape($nodeArch) + '/node\.lib\r?$'
-  $checksum = [regex]::Match($checksums, $checksumPattern)
-  if (!$checksum.Success -or (Get-FileHash $library -Algorithm SHA256).Hash.ToLowerInvariant() -ne $checksum.Groups[1].Value) {
-    throw 'Node import library integrity check failed.'
+  if (-not (Test-Path -LiteralPath $cachedLibrary)) {
+    New-Item -ItemType Directory -Force -Path $cacheDirectory | Out-Null
+    $download = Join-Path $cacheDirectory 'node.lib.download'
+    Invoke-WebRequest -UseBasicParsing "$nodeBase/$nodeArch/node.lib" -OutFile $download
+    $checksums = (Invoke-WebRequest -UseBasicParsing "$nodeBase/SHASUMS256.txt").Content
+    $checksumPattern = '(?m)^([a-f0-9]{64})\s+' + [regex]::Escape($nodeArch) + '/node\.lib\r?$'
+    $checksum = [regex]::Match($checksums, $checksumPattern)
+    if (!$checksum.Success -or (Get-FileHash $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne $checksum.Groups[1].Value) {
+      Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+      throw 'Node import library integrity check failed.'
+    }
+    Move-Item -LiteralPath $download -Destination $cachedLibrary -Force
   }
+  Copy-Item -LiteralPath $cachedLibrary -Destination $library -Force
   $env:MAGNITUDE_NODE_LIBRARY = $library
   if (Get-Command sccache -ErrorAction SilentlyContinue) {
     try { & sccache --start-server } catch {}
   }
   $hostArgs = @((Join-Path $PSScriptRoot 'host.ts'), $HostId, $CatalogDirectory, $OutputDirectory)
   if ($SkipDesktop) { $hostArgs += '--skip-desktop' }
+  if ($IncrementalInference) { $hostArgs += '--incremental-inference' }
+  if ($PortableOnly) { $hostArgs += '--portable-only' }
   & bun.exe @hostArgs
   if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE." }
 } finally {

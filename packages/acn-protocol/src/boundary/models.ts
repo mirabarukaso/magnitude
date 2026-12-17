@@ -115,6 +115,13 @@ const LoadLocalModel = Rpc.make("LoadLocalModel", {
   error: Schema.Union(LocalInferenceError, ModelVersionNotRunnable),
 }).pipe(atMostOnce)
 
+/** Portable: run on-demand assessment (Measure) for one local model before Load. */
+const AssessLocalModel = Rpc.make("AssessLocalModel", {
+  payload: Schema.Struct({ modelId: ModelIdSchema }),
+  success: Schema.Struct({}),
+  error: LocalInferenceError,
+}).pipe(atMostOnce)
+
 const StopActiveLocalModel = Rpc.make("StopActiveLocalModel", {
   payload: Schema.Struct({}),
   success: Schema.Struct({}),
@@ -320,6 +327,7 @@ export const Models = {
   acknowledgeLocalModelSyncFailure: AcknowledgeLocalModelSyncFailure,
   removeLocalModel: RemoveLocalModel,
   load: LoadLocalModel,
+  assess: AssessLocalModel,
   stop: StopActiveLocalModel,
   stopModel: StopLocalModel,
   searchHuggingFaceModels: SearchHuggingFaceModels,

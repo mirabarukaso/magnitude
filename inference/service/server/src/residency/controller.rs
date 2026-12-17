@@ -417,19 +417,6 @@ impl ModelInstances {
             &target.configuration.profile,
             expected_choice,
         );
-        let verdict = match verdict {
-            ServedProfile::Assessing => {
-                assessments.assess_one(&target.model_id).await?;
-                let snapshot = assessments.snapshot().await?;
-                served_profile(
-                    &snapshot,
-                    &target.model_id,
-                    &target.configuration.profile,
-                    expected_choice,
-                )
-            }
-            other => other,
-        };
         match verdict {
             ServedProfile::Served(profile) => {
                 let (fresh_target, fresh_drafter_choice) = self.target_for(model_id)?;
@@ -452,7 +439,10 @@ impl ModelInstances {
             }
             ServedProfile::Refused(refusal) => Err(refusal),
             ServedProfile::Unassessed | ServedProfile::Assessing => {
-                Ok(apply_context_choice_profile(target, expected_choice))
+                Err(InventoryError::NotReady(format!(
+                    "{} has not been measured yet — click Measure first",
+                    target.model_id
+                )))
             }
         }
     }

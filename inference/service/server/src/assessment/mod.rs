@@ -1031,6 +1031,8 @@ impl ManagedModelAssessments {
     /// Does not start the background pool. Skips the drafter-fit wait so portable Load can proceed
     /// without enrichment.
     pub async fn assess_one(&self, model_id: &ModelId) -> Result<(), InventoryError> {
+        eprintln!("[portable] assess_one begin model={model_id}");
+        tracing::info!(model.id = %model_id, "portable assess_one begin");
         let local = self.local.list_local().await?;
         let model = local
             .models
@@ -1039,6 +1041,10 @@ impl ManagedModelAssessments {
             .find(|model| model.model_id == *model_id)
             .ok_or_else(|| InventoryError::NotFound(model_id.to_string()))?;
         let LocalModelState::Ready { model: ready, .. } = &model.state else {
+            eprintln!(
+                "[portable] assess_one skip model={model_id}: local state is not Ready"
+            );
+            tracing::info!(model.id = %model_id, "portable assess_one skipped: not Ready");
             return Ok(());
         };
         let subject = ModelAssessmentSubject {
@@ -1064,6 +1070,8 @@ impl ManagedModelAssessments {
                         )
                 });
             if settled {
+                eprintln!("[portable] assess_one already settled model={model_id}");
+                tracing::info!(model.id = %model_id, "portable assess_one already settled");
                 return Ok(());
             }
         }
@@ -1086,13 +1094,44 @@ impl ManagedModelAssessments {
             target.entry.state,
             ModelAssessmentEntryState::Assessing
         );
+        eprintln!(
+            "[portable] assess_one publish model={model_id} assessing={assessing} has_work={}",
+            work.is_some()
+        );
+        tracing::info!(
+            model.id = %model_id,
+            assessing,
+            has_work = work.is_some(),
+            "portable assess_one published Assessing"
+        );
         self.publish(|current| current.upsert_model(local.revision, &target));
         if assessing
             && let Some(work) = work
-            && let Some(outcome) = self.run_attempt(work).await
         {
-            self.publish_outcome(outcome);
+            eprintln!("[portable] assess_one run_attempt model={model_id}");
+            tracing::info!(model.id = %model_id, "portable assess_one run_attempt");
+            if let Some(outcome) = self
+                .run_attempt(work, AssessmentPriority::Interactive)
+                .await
+            {
+                let ok = outcome.result.is_ok();
+                eprintln!("[portable] assess_one outcome model={model_id} ok={ok}");
+                tracing::info!(model.id = %model_id, ok, "portable assess_one outcome");
+                self.publish_outcome(outcome);
+            } else {
+                eprintln!("[portable] assess_one run_attempt returned no outcome model={model_id}");
+                tracing::warn!(model.id = %model_id, "portable assess_one run_attempt returned no outcome");
+            }
+        } else if !assessing {
+            eprintln!(
+                "[portable] assess_one no Assessing work (dropped/unsupported) model={model_id}"
+            );
+        } else {
+            eprintln!("[portable] assess_one Assessing without work model={model_id}");
+            tracing::warn!(model.id = %model_id, "portable assess_one Assessing without work");
         }
+        eprintln!("[portable] assess_one end model={model_id}");
+        tracing::info!(model.id = %model_id, "portable assess_one end");
         Ok(())
     }
 
@@ -1365,7 +1404,15 @@ impl ManagedModelAssessments {
         item: AssessmentWork,
         priority: AssessmentPriority,
     ) -> Option<AssessmentOutcome> {
+        eprintln!(
+            "[portable] assess run_attempt waiting for device share key={}",
+            item.key.0
+        );
         let _share = self.host.share().await;
+        eprintln!(
+            "[portable] assess run_attempt assessing key={}",
+            item.key.0
+        );
         let key = item.key.clone();
         Some(
             tokio::time::timeout(
@@ -1374,6 +1421,10 @@ impl ManagedModelAssessments {
             )
             .await
             .unwrap_or_else(|_| {
+                eprintln!(
+                    "[portable] assess run_attempt deadline expired key={}",
+                    key.0
+                );
                 Err(InventoryError::ModelOperation {
                     code: "assessment_deadline".to_owned(),
                     message: "model assessment target deadline expired".to_owned(),
