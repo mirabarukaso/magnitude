@@ -47,5 +47,7 @@ describe("release targets", () => {
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).toEqual(cliOnlyPayloadPaths("windows-x64-msvc"))
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).toContain("magnitude.exe")
     expect(cliOnlyPayloadPaths("windows-arm64-msvc")).toContain("magnitude-launcher.exe")
+    expect(cliOnlyPayloadPaths("windows-arm64-msvc")).not.toContain("update-configuration.json")
+    expect(cliOnlyPayloadPaths("windows-arm64-msvc")).not.toContain("update-trust.json")
   })
 })

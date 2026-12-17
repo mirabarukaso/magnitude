@@ -16,8 +16,8 @@ const INSTALLATION = join(PROFILE, "cli")
 const COMMAND = join(PROFILE, "bin", "magnitude")
 const PAYLOAD: ReadonlyArray<readonly [source: string, target: string, required: boolean]> = [
   ["magnitude", "magnitude", true], ["magnitude-service", "magnitude-service", true], ["desktop-host.node", "desktop-host.node", true],
-  ["magnitude-command", "magnitude-command", false], ["update-configuration.json", "update-configuration.json", true],
-  ["update-trust.json", "update-trust.json", true], ["LICENSE", "LICENSE", false],
+  ["magnitude-command", "magnitude-command", false], ["update-configuration.json", "update-configuration.json", false],
+  ["update-trust.json", "update-trust.json", false], ["LICENSE", "LICENSE", false],
 ]
 
 const run = promisify(execFile)

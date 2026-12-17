@@ -2,7 +2,7 @@ import { ChatPage } from "./components/chat"
 import { ErrorBoundary } from "./components/error-boundary"
 import { ErrorNotice, NoticeAction } from "./components/error-notice"
 import { RestartNotice, reachableAt, restartReason } from "./components/restart-notice"
-import { SkeletonLine, ConnectionsSkeleton } from "./components/page-skeletons"
+import { SkeletonLine } from "./components/page-skeletons"
 import { MachineCardSkeleton, ModelsSkeleton } from "./components/models/skeletons"
 import { Skeleton } from "./components/ui/skeleton"
 import { pageLayout } from "./components/page-layout"
@@ -65,8 +65,6 @@ import { ConfirmDialog } from "./components/confirm-dialog"
 import { ActionTooltip } from "./components/ui/tooltip"
 import { AppModal, ModalBody } from "./components/app-modal"
 import { SettingsStatus } from "./components/settings-status"
-import { HarnessConnections, type CommandModel } from "./components/harness-connections"
-import { HarnessSetupList } from "./components/harness-setup"
 import { OtherApps } from "./components/other-apps"
 import { ModelLocationsRow, ModelLocationsView } from "./components/model-locations"
 import { HuggingFaceRow } from "./components/hugging-face"
@@ -79,6 +77,7 @@ import { useMachineMemoryLimits } from "./components/models/memory-limits"
 import { machineView } from "./components/models/machine"
 import { Explore, exploreFirst, PopularModelsPreloader } from "./components/models/explore"
 import { HuggingFaceLogo } from "./components/model-logo"
+import { PORTABLE_CLI_UI, PORTABLE_STRIP_EXPLORE } from "./portable-strip"
 import { OnboardingScreen } from "./components/models/onboarding-screen"
 import { onThisComputer } from "./components/models/data"
 import { onboardingCompletedHere, recordOnboardingCompleted } from "./components/models/onboarding-record"
@@ -143,14 +142,17 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
 
   // Lock the initial landing tab once local inventory resolves, so starting a download from Explore doesn't yank the user away.
   // If Onboarding just started a download, land on Your models so the active download progress is visible right away.
+  // Portable: Explore hub is removed — always land on Your models.
   useEffect(() => {
     if (initialDefault === null && ownedCount !== null) {
-      setInitialDefault(ownedCount === 0 && !onboardingDownloading ? "explore" : "yours")
+      setInitialDefault(PORTABLE_STRIP_EXPLORE || ownedCount > 0 || onboardingDownloading ? "yours" : "explore")
     }
   }, [initialDefault, ownedCount, onboardingDownloading])
 
   const activeTab: "yours" | "explore" =
-    ready && Option.isSome(linkedQuery)
+    PORTABLE_STRIP_EXPLORE
+      ? "yours"
+      : ready && Option.isSome(linkedQuery)
       ? "explore"
       : explicitTab ?? initialDefault ?? "yours"
 
@@ -169,6 +171,11 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
     <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
       <h1 className={pageLayout.pageTitle}>Models</h1>
       {ready ? (
+        PORTABLE_STRIP_EXPLORE ? (
+          <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            Your models{ownedCount !== null ? ` (${ownedCount})` : ""}
+          </p>
+        ) : (
         <div role="tablist" aria-label="Models view" className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-750 dark:bg-slate-850">
           <button
             type="button"
@@ -194,6 +201,7 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
             Explore
           </button>
         </div>
+        )
       ) : (
         <Skeleton aria-hidden="true" className="h-8 w-44" />
       )}
@@ -204,7 +212,7 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
         Result.isFailure(observation.service)
           ? <ErrorNotice title="Magnitude needs your attention" description="The inference service is unavailable." />
           : <ModelsSkeleton startingService />
-      ) : activeTab === "explore" ? (
+      ) : !PORTABLE_STRIP_EXPLORE && activeTab === "explore" ? (
         <Explore
           query={Option.getOrElse(linkedQuery, () => typed)}
           memory={memory}
@@ -216,7 +224,7 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
         />
       ) : (
         <>
-          {!occluded && <PopularModelsPreloader />}
+          {!PORTABLE_STRIP_EXPLORE && !occluded && <PopularModelsPreloader />}
           <ModelsScreen onExplore={openExplore} onOpenFolders={() => setFoldersOpen(true)} />
         </>
       )}
@@ -237,17 +245,13 @@ function ModelsPage({ observation, occluded = false }: { observation: ServiceObs
     )}
   </>
 }
-function Connections({ serviceReady, selectedModel }: { serviceReady: boolean; selectedModel: Option.Option<ProviderModelId> }) {
+function Connections({ serviceReady: _serviceReady, selectedModel: _selectedModel }: { serviceReady: boolean; selectedModel: Option.Option<ProviderModelId> }) {
   const service = useSession()
   const models = useLocalModels()
   const commandModels = Result.isSuccess(models) ? localModelConnectionOptions(models.value.models) : []
-  const canConnect = serviceReady && commandModels.length > 0
   const navigate = useNavigate()
   const state = useAtomValue(service.application)
-  // The desktop app, its service, and the agents always share one computer and user, so it
-  // configures agents in place. A browser can't know where its viewer's agents run.
   const desktop = Option.isSome(service.clientWindow)
-  // A desktop window serves its own loopback endpoint; a browser reaches the service at its own origin.
   const apiOrigin = desktop
     ? (Result.isSuccess(state) ? Option.some(`http://127.0.0.1:${new URL(state.value.endpoint).port}`) : Option.none<string>())
     : Option.some(window.location.origin)
@@ -257,34 +261,11 @@ function Connections({ serviceReady, selectedModel }: { serviceReady: boolean; s
   const network = useAtomValue(client.Configuration.GetNetworkAccess({})).result
   const active = Result.isSuccess(models) ? Option.getOrUndefined(activeLocalModel(models.value))?.model.modelId : undefined
   const defaultModel = commandModels.find(model => model.id === active)?.id ?? commandModels[0]?.id
-  // One rhythm for the page's blocks, whichever are shown: each is separated from the next by the same gap.
+  const anthropicApi = Result.isSuccess(network) && network.value.anthropicApi
+  // Portable branch: OpenAI-compatible API only — no harness / agent setup prompts.
   return <div className="flex flex-col gap-6">
-    {!serviceReady && <p className="text-sm text-slate-500">{desktop ? "Configuration checks are available. Check the service in Settings before connecting a harness." : "Check the service in Settings before setting up an agent."}</p>}
-    {serviceReady && !canConnect && !Result.isInitial(models) && <ErrorNotice severity={Result.isFailure(models) ? "error" : "info"} title={Result.isFailure(models) ? "Couldn’t check available models" : "Download a model to connect an agent"} description={Result.isFailure(models) ? "Check the service in Settings." : "Choose a compatible model. It doesn’t need to be loaded."} actions={!Result.isFailure(models) && <Button variant="outline" size="sm" className="mt-1" onClick={() => navigate("models")}>Open Models</Button>} />}
-    {desktop
-      ? <DesktopHarnessConnections canConnect={canConnect} models={commandModels} defaultModel={defaultModel} platform={platform} selectedModel={selectedModel} />
-      : Option.isSome(apiOrigin) && <HarnessSetupList defaultModel={defaultModel} origin={apiOrigin.value} remote={remote} platform={viewerPlatform()} />}
-    {Option.isSome(apiOrigin) && <OtherApps origin={apiOrigin.value} model={defaultModel} platform={remote ? viewerPlatform() : platform} remote={remote} networkAccess={Result.isSuccess(network) && network.value.enabled} onOpenSettings={() => navigate("settings")} />}
+    {Option.isSome(apiOrigin) && <OtherApps origin={apiOrigin.value} model={defaultModel} platform={remote ? viewerPlatform() : platform} remote={remote} networkAccess={Result.isSuccess(network) && network.value.enabled} anthropicApi={anthropicApi} onOpenSettings={() => navigate("settings")} />}
   </div>
-}
-/** One-click connections, for the desktop app only: it runs where the agents run. */
-function DesktopHarnessConnections({ canConnect, models, defaultModel, platform, selectedModel }: { canConnect: boolean; models: readonly CommandModel[]; defaultModel: ProviderModelId | undefined; platform: string; selectedModel: Option.Option<ProviderModelId> }) {
-  const client = useAgentClient()
-  const rows = useAtomValue(client.Connections.WatchHarnessConnections({})).result
-  const connect = useAtomSet(client.Connections.ConnectHarness)
-  const disconnect = useAtomSet(client.Connections.DisconnectHarness)
-  const connecting = useAtomValue(client.Connections.ConnectHarness)
-  const disconnecting = useAtomValue(client.Connections.DisconnectHarness)
-  const busy = connecting.waiting || disconnecting.waiting
-  const error = !busy && firstFailure([connecting, disconnecting])
-  return <>
-    {error && Result.isFailure(error) && <ErrorNotice title={Result.isFailure(disconnecting) ? "Couldn’t disconnect this agent" : "Couldn’t connect this agent"} description="Check the agent’s configuration before trying again. Some changes may not have completed." />}
-    {Result.isFailure(rows) ? <ErrorNotice title="Couldn’t check your connections" description="Connection status is unavailable. Magnitude will check again automatically." />
-      : !Result.isSuccess(rows) ? <ConnectionsSkeleton />
-      : rows.value._tag === "Unavailable" ? <ErrorNotice title="Couldn’t check your connections" description="Magnitude can’t read the saved connection information. Check that its configuration is accessible." />
-      : <HarnessConnections connections={rows.value.connections} busy={busy} canConnect={canConnect} models={models} defaultModel={defaultModel} platform={platform}
-          onConnect={harness => connect({ harness, model: selectedModel, installSkill: true })} onDisconnect={harness => disconnect({ harness })} />}
-  </>
 }
 const firstFailure = (results: ReadonlyArray<Result.Result<unknown, unknown>>) => results.find((result): result is Result.Failure<unknown, unknown> => Result.isFailure(result) && !result.waiting)
 function ThemeRow() {
@@ -309,7 +290,8 @@ function LaunchAtLoginRow() {
   const setLaunchAtLogin = useAtomSet(client.Application.SetLaunchAtLogin)
   const set = (enabled: boolean) => setLaunchAtLogin({ enabled })
   const change = useAtomValue(client.Application.SetLaunchAtLogin)
-  if (remote || (Result.isSuccess(owner) && !supports("LaunchAtLogin"))) return null
+  // Portable CLI has no Desktop shell login-item; hide rather than show a no-op control.
+  if (PORTABLE_CLI_UI || remote || (Result.isSuccess(owner) && !supports("LaunchAtLogin"))) return null
   const current = Result.isSuccess(state) ? state.value : null
   const enabled = current?._tag === "Enabled" || current?._tag === "RequiresApproval"
   const hint = current?._tag === "Unavailable" ? current.message
@@ -340,10 +322,10 @@ function ModelStorageRow() {
   const switchedLive = current !== null && current.path === current.active && previousPath !== null && previousPath !== current.active
   return <>
     <FolderPicker open={choosing} onOpenChange={setChoosing} initialPath={current ? Option.some(current.path) : Option.none()}
-      title="Choose a folder for downloaded models" description="Folders on the computer running Magnitude." confirmLabel="Use this folder"
+      title="Choose a folder for downloaded models" description={PORTABLE_CLI_UI ? "Local folders under this portable install (or any path you set with MAGNITUDE_MODELS_DIR)." : "Folders on the computer running Magnitude."} confirmLabel="Use this folder"
       onChoose={path => applyPath(Option.some(path))} />
     <SettingsRow label="Model storage" alert={!busy && failure ? <ErrorNotice title="The model folder wasn’t saved" description={Option.getOrElse(refusal, () => "Check that the folder is available and writable, then try again.")} /> : Result.isFailure(settings) ? <ErrorNotice title="Couldn’t read the model folder setting" description="The folder used by the running service has not been changed." /> : current && Option.isSome(current.warning) ? <ErrorNotice severity="warning" title="The saved model folder can’t be used" description="Magnitude is using the default folder instead. Choose a folder the Magnitude service can write to." /> : undefined}
-      hint={current ? <span className="block truncate" title={current.path}>Current path is <span className="text-slate-700 dark:text-slate-300" data-testid="model-storage-path">{current.path}</span>{current.source === "Default" && " (default)"}</span>  : Result.isInitial(settings) ? <SkeletonLine className="h-4 text-xs" width="220px" /> : undefined}
+      hint={current ? <span className="block truncate" title={current.path}>{PORTABLE_CLI_UI ? "Local model directory: " : "Current path is "}<span className="text-slate-700 dark:text-slate-300" data-testid="model-storage-path">{current.path}</span>{current.source === "Default" && " (default)"}{PORTABLE_CLI_UI && " · add folders under Model locations; Hugging Face cache is not scanned"}</span>  : Result.isInitial(settings) ? <SkeletonLine className="h-4 text-xs" width="220px" /> : undefined}
       control={<>
         {(current?.source === "Configured" || (current && Option.isSome(current.warning))) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => applyPath(Option.none())}>Use default</Button>}
         <Button size="sm" variant="outline" disabled={!current || busy} onClick={chooseFolder}><FolderOpenIcon />{busy ? "Switching…" : "Change…"}</Button>
@@ -399,7 +381,7 @@ function NetworkAccessRows() {
   const { remote } = useRemoteAccess()
   const settings = useAtomValue(client.Configuration.GetNetworkAccess({})).result
   const save = useAtomSet(client.Configuration.SetNetworkAccess)
-  const update = (change: Partial<NetworkAccessChange>) => save({ enabled: Option.none(), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none(), ...change })
+  const update = (change: Partial<NetworkAccessChange>) => save({ enabled: Option.none(), bind: Option.none(), requireApiKey: Option.none(), remoteApp: Option.none(), anthropicApi: Option.none(), ...change })
   const disconnect = useDisconnectWarning()
   const updating = useAtomValue(client.Configuration.SetNetworkAccess)
   const regenerate = useAtomSet(client.Configuration.RegenerateNetworkApiKey)
@@ -414,7 +396,7 @@ function NetworkAccessRows() {
   const reachable = current ? Option.getOrUndefined(reachableAt(current)) : undefined
   return <>
     {disconnect.dialog}
-    <SettingsRow label="Network access" hint={current ? <>{managed ? "Set by the container: it accepts connections on every interface with an API key. MAGNITUDE_NETWORK_KEY sets the key and MAGNITUDE_ALLOWED_HOSTS adds host names. " : remote ? "Network access settings can only be changed on the computer running Magnitude. " : "Let other devices on your network use Magnitude for inference. "}<a href={managed ? "https://docs.magnitude.dev/installation/docker" : "https://docs.magnitude.dev/api/network-access"} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 font-medium text-slate-700 hover:underline dark:text-slate-300">{managed ? "Docker guide" : "Network access guide"}<ArrowUpRightIcon aria-hidden="true" className="size-3" /></a></> : Result.isInitial(settings) ? <SkeletonLine className="h-4 text-xs" width="240px" /> : undefined}
+    <SettingsRow label="Network access" hint={current ? <>{managed ? "Set by the container: it accepts connections on every interface with an API key. MAGNITUDE_NETWORK_KEY sets the key and MAGNITUDE_ALLOWED_HOSTS adds host names. " : remote ? "Network access settings can only be changed on the computer running Magnitude. " : PORTABLE_CLI_UI ? "Let other devices on your LAN call the OpenAI-compatible API at /inference/v1. " : "Let other devices on your network use Magnitude for inference. "}{!PORTABLE_CLI_UI && <a href={managed ? "https://docs.magnitude.dev/installation/docker" : "https://docs.magnitude.dev/api/network-access"} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 font-medium text-slate-700 hover:underline dark:text-slate-300">{managed ? "Docker guide" : "Network access guide"}<ArrowUpRightIcon aria-hidden="true" className="size-3" /></a>}</> : Result.isInitial(settings) ? <SkeletonLine className="h-4 text-xs" width="240px" /> : undefined}
       alert={!busy && failure ? <ErrorNotice title="Network settings weren’t saved" description="Your previous saved settings are still in use." /> : Result.isFailure(settings) ? <ErrorNotice title="Couldn’t read network settings" description="The running service’s network settings have not been changed." /> : current && Option.isSome(current.warning) ? <ErrorNotice severity="warning" title="The saved network address couldn’t be used" description={current.warning.value} /> : undefined}
       control={current && <Switch aria-label="Network access" checked={current.enabled} disabled={busy} onCheckedChange={checked => checked ? update({ enabled: Option.some(true) }) : disconnect.warn("TurnOffNetworkAccess", () => update({ enabled: Option.some(false) }))} />}>
       {current?.pending && !managed && <div className="mt-2"><RestartRequired storage={Option.none()} network={Option.some(current)} /></div>}
@@ -430,15 +412,22 @@ function NetworkAccessRows() {
         control={<>{!readOnly && <Button size="sm" variant="ghost" disabled={busy} onClick={() => disconnect.warn("RegenerateKey", () => regenerate({}))}>Regenerate</Button>}<span className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400"><span aria-hidden="true">Require</span><Switch aria-label="Require API key" checked={current.requireApiKey} disabled={busy} onCheckedChange={checked => checked ? update({ requireApiKey: Option.some(true) }) : disconnect.warn("StopRequiringKey", () => update({ requireApiKey: Option.some(false) }))} /></span></>}>
         {Option.isSome(current.apiKey) && (current.requireApiKey || current.remoteApp) && <div className="mt-2"><CopyCommand command={current.apiKey.value} label="Copy API key" /></div>}
       </SettingsRow>
-      <SettingsRow nested label="Remote web interface"
+      {!PORTABLE_CLI_UI && <SettingsRow nested label="Remote web interface"
         hint={managed ? "Always on in a container. Anyone with the network API key can sign in to the web interface to manage models and chats." : "Let other devices open this web interface using the API key above. Anyone with the key can manage models and chats; bind to Tailscale or a private IP rather than all interfaces."}
         control={<Switch aria-label="Remote web interface" checked={current.remoteApp} disabled={busy} onCheckedChange={checked => update({ remoteApp: Option.some(checked) })} />}>
         {current.remoteApp && reachable && !managed && !current.pending && <div className="mt-2"><CopyCommand command={webAppUrl(reachable, current.port)} label="Copy web interface URL" /></div>}
-      </SettingsRow>
-      {reachable && !managed && <SettingsRow nested label="Reachable at" hint={`Use this as the OpenAI-compatible base URL on other devices${current.requireApiKey ? ", with the API key above" : ""}. Anthropic-compatible apps use /inference/anthropic on the same address.`}>
+      </SettingsRow>}
+      {reachable && !managed && <SettingsRow nested label="Reachable at" hint={PORTABLE_CLI_UI
+        ? `OpenAI-compatible base URL (…/inference/v1) on other devices${current.requireApiKey ? ", with the API key above" : ""}.${current.anthropicApi ? " Anthropic apps use /inference/anthropic when enabled." : ""}`
+        : `Use this as the OpenAI-compatible base URL on other devices${current.requireApiKey ? ", with the API key above" : ""}.${current.anthropicApi ? " Anthropic-compatible apps use /inference/anthropic on the same address." : ""}`}>
         <div className="mt-2"><CopyCommand command={inferenceUrl(reachable, current.port)} label="Copy base URL" /></div>
       </SettingsRow>}
     </>}
+    {current && <SettingsRow nested={current.enabled} label="Anthropic-compatible API"
+      hint={current.anthropicApi
+        ? "Serves /inference/anthropic (restart required after changing). OpenAI /inference/v1 stays available."
+        : "Off by default. Turn on only if an app needs the Anthropic-compatible surface; OpenAI /inference/v1 is enough for most clients."}
+      control={<Switch aria-label="Anthropic-compatible API" checked={current.anthropicApi} disabled={busy} onCheckedChange={checked => update({ anthropicApi: Option.some(checked) })} />} />}
   </>
 }
 function AutomaticUpdatesRow() {
@@ -450,6 +439,10 @@ function AutomaticUpdatesRow() {
   const setAutoDownload = (enabled: boolean) => saveAutoDownload({ enabled })
   const saving = useAtomValue(client.Application.SetApplicationAutoDownload)
   const unpinning = useAtomValue(client.Application.SetApplicationUpdatePin)
+  // Portable never checks or downloads hosted updates; show a static note instead of controls.
+  if (PORTABLE_CLI_UI) {
+    return <SettingsRow label="Automatic updates" hint="This portable build does not check for or download hosted updates. Replace the CLI folder to upgrade." />
+  }
   if (remote || (Result.isSuccess(owner) && !supports("Updates"))) return null
   const status = automaticUpdates(observation)
   const pinned = status._tag === "Known" ? status.pinnedVersion : Option.none<string>()
@@ -480,13 +473,16 @@ function AboutRow() {
   const { observation, snapshot } = useApplicationUpdateObservation()
   const { check, discard, download, restart, checking, downloading, restarting, discarding, pending, dialog } = useApplicationUpdateActions()
   const pinned = pinnedVersionOf(snapshot)
-  const canManageUpdates = !remote
+  const canManageUpdates = !remote && !PORTABLE_CLI_UI
   const version = runningVersion
-    ? Option.match(pinned, {
+    ? Option.match(PORTABLE_CLI_UI ? Option.none<string>() : pinned, {
       onNone: () => `Magnitude ${runningVersion}`,
       onSome: value => value === runningVersion ? `Magnitude ${runningVersion} · Pinned` : `Magnitude ${runningVersion} · Pinned to ${value}`,
     })
     : Result.isFailure(health) ? "Magnitude" : <SkeletonLine className="h-5 text-sm" width="120px" />
+  if (PORTABLE_CLI_UI) {
+    return <SettingsRow label={version} hint="Portable CLI + browser Settings. Replace the CLI folder to upgrade; hosted updates are not used." />
+  }
   const current: UpdateTransfer | undefined = snapshot?.transfer
   const message = !current ? Result.isFailure(observation) ? "Update status unavailable." : "Reading update status…"
     : current._tag === "Idle" ? Option.match(pinned, {
@@ -540,7 +536,9 @@ function VersionRow() {
   const { supports, snapshot } = useApplicationUpdateObservation()
   const { setPin, installVersion, refresh, settingPin, installingVersion, pending } = useApplicationUpdateActions()
   const [selectedTarget, setSelectedTarget] = useState<string | null>(null)
-  useEffect(() => { if (!remote) refresh() }, [client, remote])
+  useEffect(() => { if (!remote && !PORTABLE_CLI_UI) refresh() }, [client, remote])
+  // Portable has no hosted version pin / install UI.
+  if (PORTABLE_CLI_UI) return null
   if (!snapshot) return null
   const isDocker = Option.contains(snapshot.downgradeMode ?? Option.none(), "Docker")
   if (remote && !isDocker) return null
@@ -708,7 +706,7 @@ function SettingsModal({ observation, initial, onClose }: { observation: Service
             description="Try again, or switch to another Settings section."
             actionLabel="Try again"
           >
-            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><LaunchAtLoginRow /><AutomaticUpdatesRow /><HuggingFaceRow /><ModelIdleTimeoutRow /></SettingsGroup></>}
+            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><LaunchAtLoginRow /><AutomaticUpdatesRow />{!PORTABLE_STRIP_EXPLORE && <HuggingFaceRow />}<ModelIdleTimeoutRow /></SettingsGroup></>}
             {tab === "chat" && <ChatModelSettings initialModel={shortcut ?? undefined} onOpenModels={() => { onClose(); navigate("models") }} />}
             {tab === "storage" && <SettingsGroup><ModelStorageRow /><ModelLocationsRow onManage={() => setLocations(true)} /></SettingsGroup>}
             {tab === "network" && <SettingsGroup><NetworkAccessRows /></SettingsGroup>}
@@ -727,21 +725,27 @@ export function App() {
   const main = useAtomValue(session.mainPage)
   const visit = useAtomValue(session.visit)
   const known = useAtomValue(session.onboardingPending)
-  useEffect(() => { if (Option.isSome(known)) recordOnboardingCompleted(!known.value) }, [known])
-  const onboarding = Option.getOrElse(known, () => !onboardingCompletedHere())
+  useEffect(() => {
+    if (PORTABLE_CLI_UI) {
+      recordOnboardingCompleted(true)
+      return
+    }
+    if (Option.isSome(known)) recordOnboardingCompleted(!known.value)
+  }, [known])
+  const onboarding = PORTABLE_CLI_UI ? false : Option.getOrElse(known, () => !onboardingCompletedHere())
   const navigate = useNavigate()
   const service = Result.isSuccess(observation.service) ? observation.service.value : null
   const sidebarServiceState: SidebarServiceState = service?._tag === "Ready" ? "ready"
     : (service === null && !Result.isFailure(observation.service)) || service?._tag === "Starting" ? "starting"
     : "unavailable"
   const platform = Option.getOrUndefined(Option.map(session.clientWindow, window => window.platform))
-  return <><HostNotices /><QuitFailureDialog />{service?._tag === "Ready" && (onboarding || main !== "models") && <PopularModelsPreloader />}{onboarding && <OnboardingScreen />}<SidebarUpdateProvider><AppShell page={main} navigate={navigate} platform={platform} serviceState={sidebarServiceState} footer={<RestartRequiredBar />}>
+  return <><HostNotices /><QuitFailureDialog />{!PORTABLE_STRIP_EXPLORE && service?._tag === "Ready" && (onboarding || main !== "models") && <PopularModelsPreloader />}{!PORTABLE_CLI_UI && onboarding && <OnboardingScreen />}<SidebarUpdateProvider><AppShell page={main} navigate={navigate} platform={platform} serviceState={sidebarServiceState} footer={<RestartRequiredBar />}>
       {service?._tag === "Unreachable" ? <CannotReachMagnitude />
       : service?._tag === "Reconnecting" ? <ReconnectingToMagnitude />
       : service?._tag === "Failed" || service?._tag === "CleanupFailed" ? <MagnitudeCouldNotStart service={service} canRetry={observation.canRetry} onOpenStatus={() => navigate("settings")} />
       : service?._tag === "Starting" && service.retry ? <MagnitudeStartupRetrying retry={service.retry} onOpenStatus={() => navigate("settings")} />
       : main === "chat" ? <ChatPage observation={observation} />
-      : main === "connections" ? <><h1 className={`${pageLayout.pageTitle} mb-6`}>Connections</h1><Connections serviceReady={service?._tag === "Ready"} selectedModel={Option.none()} /></>
+      : main === "connections" ? <><h1 className={`${pageLayout.pageTitle} mb-6`}>{PORTABLE_CLI_UI ? "API" : "Connections"}</h1><Connections serviceReady={service?._tag === "Ready"} selectedModel={Option.none()} /></>
       : <ModelsPage key={visit} observation={observation} occluded={onboarding} />}
     </AppShell>
     {page !== main && <SettingsModal key={page} observation={observation} initial={settingsTabFor(page)} onClose={() => navigate(main)} />}
@@ -883,7 +887,7 @@ function Navigation({ page, navigate, onNavigate, serviceState }: { page: MainPa
   return <nav id="desktop-navigation" className="flex min-h-0 flex-1 flex-col">
     <div className="flex shrink-0 flex-col gap-2 px-4">
       <ModelsTab current={page === "models"} onClick={open?.("models")} />
-      <NavTab label="Connections" icon={<PlugIcon className="size-4 shrink-0" />} current={page === "connections"} onClick={open?.("connections")} />
+      <NavTab label={PORTABLE_CLI_UI ? "API" : "Connections"} icon={<PlugIcon className="size-4 shrink-0" />} current={page === "connections"} onClick={open?.("connections")} />
       <ChatTab page={page} onClick={open?.("chat")} />
     </div>
     <div className="mt-2 flex min-h-0 flex-1 flex-col px-4">

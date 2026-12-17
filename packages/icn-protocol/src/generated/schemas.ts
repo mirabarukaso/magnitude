@@ -804,6 +804,62 @@ export const ContextAttachment = S.Struct({
 export type ContextAttachment = S.Schema.Type<typeof ContextAttachment>
 export type ContextAttachmentEncoded = S.Schema.Encoded<typeof ContextAttachment>
 
+export const ProjectorChoice = S.Union(
+  S.extend(S.TaggedStruct("Auto", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(S.TaggedStruct("None", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(S.TaggedStruct("Path", { path: S.String }), S.Record({ key: S.String, value: JsonValue })),
+)
+export type ProjectorChoice = S.Schema.Type<typeof ProjectorChoice>
+export type ProjectorChoiceEncoded = S.Schema.Encoded<typeof ProjectorChoice>
+
+export const ProjectorAttachment = S.Struct({
+  modelId: S.suspend((): S.Schema<ModelId, ModelIdEncoded> => ModelId),
+  projector: S.suspend((): S.Schema<ProjectorChoice, ProjectorChoiceEncoded> => ProjectorChoice),
+})
+export type ProjectorAttachment = S.Schema.Type<typeof ProjectorAttachment>
+export type ProjectorAttachmentEncoded = S.Schema.Encoded<typeof ProjectorAttachment>
+
+export const ChatTemplateChoice = S.Union(
+  S.extend(S.TaggedStruct("Model", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(S.TaggedStruct("Off", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(S.TaggedStruct("Path", { path: S.String }), S.Record({ key: S.String, value: JsonValue })),
+)
+export type ChatTemplateChoice = S.Schema.Type<typeof ChatTemplateChoice>
+export type ChatTemplateChoiceEncoded = S.Schema.Encoded<typeof ChatTemplateChoice>
+
+export const ChatTemplateAttachment = S.Struct({
+  modelId: S.suspend((): S.Schema<ModelId, ModelIdEncoded> => ModelId),
+  chatTemplate: S.suspend(
+    (): S.Schema<ChatTemplateChoice, ChatTemplateChoiceEncoded> => ChatTemplateChoice,
+  ),
+})
+export type ChatTemplateAttachment = S.Schema.Type<typeof ChatTemplateAttachment>
+export type ChatTemplateAttachmentEncoded = S.Schema.Encoded<typeof ChatTemplateAttachment>
+
+export const ReasoningDefaultChoice = S.Union(
+  S.extend(S.TaggedStruct("Model", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(S.TaggedStruct("Off", {}), S.Record({ key: S.String, value: JsonValue })),
+  S.extend(
+    S.TaggedStruct("Effort", { name: S.String }),
+    S.Record({ key: S.String, value: JsonValue }),
+  ),
+)
+export type ReasoningDefaultChoice = S.Schema.Type<typeof ReasoningDefaultChoice>
+export type ReasoningDefaultChoiceEncoded = S.Schema.Encoded<typeof ReasoningDefaultChoice>
+
+export const ReasoningAttachment = S.Struct({
+  modelId: S.suspend((): S.Schema<ModelId, ModelIdEncoded> => ModelId),
+  reasoning: S.suspend(
+    (): S.Schema<ReasoningDefaultChoice, ReasoningDefaultChoiceEncoded> => ReasoningDefaultChoice,
+  ),
+  thinkingBudgetTokens: S.optionalWith(S.Number.pipe(S.int(), S.greaterThanOrEqualTo(0)), {
+    exact: true,
+    as: "Option",
+  }),
+})
+export type ReasoningAttachment = S.Schema.Type<typeof ReasoningAttachment>
+export type ReasoningAttachmentEncoded = S.Schema.Encoded<typeof ReasoningAttachment>
+
 export const ContextCandidatesRequest = S.Union(
   S.extend(
     S.TaggedStruct("Candidate", {
@@ -2084,12 +2140,30 @@ export const LocalModel = S.Struct({
     S.suspend((): S.Schema<LocalModelFile, LocalModelFileEncoded> => LocalModelFile),
     { exact: true, as: "Option" },
   ),
+  projectorChoice: S.optionalWith(
+    S.suspend((): S.Schema<ProjectorChoice, ProjectorChoiceEncoded> => ProjectorChoice),
+    { exact: true, as: "Option" },
+  ),
+  chatTemplateChoice: S.optionalWith(
+    S.suspend((): S.Schema<ChatTemplateChoice, ChatTemplateChoiceEncoded> => ChatTemplateChoice),
+    { exact: true, as: "Option" },
+  ),
+  reasoningDefault: S.optionalWith(
+    S.suspend(
+      (): S.Schema<ReasoningDefaultChoice, ReasoningDefaultChoiceEncoded> => ReasoningDefaultChoice,
+    ),
+    { exact: true, as: "Option" },
+  ),
   recommendedDrafter: S.optionalWith(
     S.suspend((): S.Schema<DrafterCandidate, DrafterCandidateEncoded> => DrafterCandidate),
     { exact: true, as: "Option" },
   ),
   sizeBytes: S.Number.pipe(S.int(), S.greaterThanOrEqualTo(0)),
   state: S.suspend((): S.Schema<LocalModelState, LocalModelStateEncoded> => LocalModelState),
+  thinkingBudgetTokens: S.optionalWith(S.Number.pipe(S.int(), S.greaterThanOrEqualTo(0)), {
+    exact: true,
+    as: "Option",
+  }),
   updateCommit: S.optionalWith(S.String, { exact: true, as: "Option" }),
   variantLabel: S.optionalWith(S.String, { exact: true, as: "Option" }),
   variantOf: S.optionalWith(
@@ -2147,6 +2221,20 @@ export const LocalModelsConfiguration = S.Struct({
   ),
   drafters: S.Array(S.suspend((): S.Schema<DrafterAttachment, DrafterAttachmentEncoded> => DrafterAttachment)),
   hidden: S.Array(S.suspend((): S.Schema<ModelId, ModelIdEncoded> => ModelId)),
+  projectors: S.optionalWith(
+    S.Array(S.suspend((): S.Schema<ProjectorAttachment, ProjectorAttachmentEncoded> => ProjectorAttachment)),
+    { exact: true, as: "Option" },
+  ),
+  chatTemplates: S.optionalWith(
+    S.Array(
+      S.suspend((): S.Schema<ChatTemplateAttachment, ChatTemplateAttachmentEncoded> => ChatTemplateAttachment),
+    ),
+    { exact: true, as: "Option" },
+  ),
+  reasoning: S.optionalWith(
+    S.Array(S.suspend((): S.Schema<ReasoningAttachment, ReasoningAttachmentEncoded> => ReasoningAttachment)),
+    { exact: true, as: "Option" },
+  ),
   roots: S.Array(S.suspend((): S.Schema<ModelRoot, ModelRootEncoded> => ModelRoot)),
 })
 export type LocalModelsConfiguration = S.Schema.Type<typeof LocalModelsConfiguration>

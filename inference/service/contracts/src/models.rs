@@ -21,6 +21,8 @@ pub use schema::{
     DrafterAttachment, DrafterCandidate,
     DrafterCandidatesRequest, DrafterCandidatesResponse, DrafterCategory, DrafterChoice,
     DrafterLineage, DrafterPruning, DrafterReference, DrafterVerdict, DrafterWithheldReason,
+    ChatTemplateAttachment, ChatTemplateChoice, ProjectorAttachment, ProjectorChoice,
+    ReasoningAttachment, ReasoningDefaultChoice,
     EffectiveModel,
     ExploreDrafter, ExploreModel, ExploreProjector, ExploreQuant, ExploreResponse, FoundSource,
     HuggingFaceArtifactSelector, HuggingFaceRepositoryId, InstalledModelPackage,
@@ -645,6 +647,9 @@ mod schema {
     pub struct ModelServingConfiguration {
         pub bundle: ServableModelBundle,
         pub profile: ServingProfile,
+        /// Chat template override applied when the host is resolved for this serving configuration.
+        #[serde(default)]
+        pub chat_template: ChatTemplateChoice,
     }
 
     #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -1168,6 +1173,94 @@ mod schema {
         pub drafter: DrafterChoice,
     }
 
+    /// Whether a model loads its multimodal projector when one is on disk: automatic (load when
+    /// present), never (text-only even when an mmproj file exists), or an explicit local mmproj path.
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "_tag", rename_all = "PascalCase", deny_unknown_fields)]
+    pub enum ProjectorChoice {
+        #[default]
+        Auto,
+        None,
+        Path {
+            #[cfg_attr(feature = "openapi", schema(value_type = String))]
+            path: PathBuf,
+        },
+    }
+
+    impl ProjectorChoice {
+        pub fn is_auto(&self) -> bool {
+            matches!(self, Self::Auto)
+        }
+    }
+
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ProjectorAttachment {
+        pub model_id: ModelId,
+        pub projector: ProjectorChoice,
+    }
+
+    /// Whether a model uses its GGUF chat template, disables templates, or an explicit local file.
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(tag = "_tag", rename_all = "PascalCase", deny_unknown_fields)]
+    pub enum ChatTemplateChoice {
+        #[default]
+        Model,
+        Off,
+        Path {
+            #[cfg_attr(feature = "openapi", schema(value_type = String))]
+            path: PathBuf,
+        },
+    }
+
+    impl ChatTemplateChoice {
+        pub fn is_model(&self) -> bool {
+            matches!(self, Self::Model)
+        }
+    }
+
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ChatTemplateAttachment {
+        pub model_id: ModelId,
+        pub chat_template: ChatTemplateChoice,
+    }
+
+    /// Per-model default reasoning when a request does not set reasoning fields: keep the template
+    /// default, force off, or force a named effort.
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "_tag", rename_all = "PascalCase", deny_unknown_fields)]
+    pub enum ReasoningDefaultChoice {
+        #[default]
+        Model,
+        Off,
+        Effort {
+            name: String,
+        },
+    }
+
+    impl ReasoningDefaultChoice {
+        pub fn is_model(&self) -> bool {
+            matches!(self, Self::Model)
+        }
+    }
+
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ReasoningAttachment {
+        pub model_id: ModelId,
+        pub reasoning: ReasoningDefaultChoice,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        pub thinking_budget_tokens: Option<u32>,
+    }
+
     /// A model's configured serving context: automatic (largest fitting rung at or above 32K) or a
     /// fixed rung on the model's context ladder.
     #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -1224,6 +1317,10 @@ mod schema {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "openapi", schema(nullable = false))]
         pub projector: Option<LocalModelFile>,
+        #[serde(default)]
+        pub projector_choice: ProjectorChoice,
+        #[serde(default)]
+        pub chat_template_choice: ChatTemplateChoice,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "openapi", schema(nullable = false))]
         pub drafter: Option<AttachedDrafter>,
@@ -1242,6 +1339,11 @@ mod schema {
         pub profile: ServingProfile,
         #[serde(default)]
         pub context_choice: ContextChoice,
+        #[serde(default)]
+        pub reasoning_default: ReasoningDefaultChoice,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        pub thinking_budget_tokens: Option<u32>,
         pub state: LocalModelState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -1349,6 +1451,12 @@ mod schema {
         pub drafters: Vec<DrafterAttachment>,
         #[serde(default)]
         pub contexts: Vec<ContextAttachment>,
+        #[serde(default)]
+        pub projectors: Vec<ProjectorAttachment>,
+        #[serde(default)]
+        pub chat_templates: Vec<ChatTemplateAttachment>,
+        #[serde(default)]
+        pub reasoning: Vec<ReasoningAttachment>,
     }
 
     /// Files not yet added: a Hugging Face repository at a commit, or a local directory.
@@ -3343,6 +3451,12 @@ pub trait PackageRemover: Send + Sync + 'static {
 pub trait ModelAssessments: Send + Sync + 'static {
     fn snapshot(&self) -> BoxFuture<'_, Result<ModelAssessmentsSnapshot, InventoryError>>;
     fn watch(&self) -> BoxStream<'static, ModelAssessmentsInvalidation>;
+    /// Ensure a settled assessment exists for `model_id` at its current context choice.
+    /// Used by portable load admission instead of waiting on the background pool.
+    /// Default: no-op (stubs and non-managing adapters).
+    fn assess_one(&self, _model_id: &ModelId) -> BoxFuture<'_, Result<(), InventoryError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 pub trait ModelDownloads: Send + Sync + 'static {

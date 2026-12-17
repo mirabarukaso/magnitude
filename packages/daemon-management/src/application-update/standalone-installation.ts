@@ -48,9 +48,14 @@ const executableName = (name: string, platform: Platform) => platform === "win32
 
 /** The files every standalone release holds; anything else in the archive is refused. */
 export const standaloneReleaseFiles = (platform: Platform) => {
-  const required = [executableName("magnitude", platform), executableName("magnitude-service", platform), "desktop-host.node",
-    "update-configuration.json", "update-trust.json"]
-  const optional = ["LICENSE", ...(platform === "win32" ? ["magnitude-launcher.exe"] : ["magnitude-command"])]
+  // Hosted-update trust files are optional: CLI-only / portable builds omit them.
+  const required = [executableName("magnitude", platform), executableName("magnitude-service", platform), "desktop-host.node"]
+  const optional = [
+    "LICENSE",
+    "update-configuration.json",
+    "update-trust.json",
+    ...(platform === "win32" ? ["magnitude-launcher.exe"] : ["magnitude-command"]),
+  ]
   const signed = [executableName("magnitude", platform), executableName("magnitude-service", platform), "desktop-host.node",
     ...(platform === "win32" ? ["magnitude-launcher.exe"] : platform === "darwin" ? ["magnitude-command"] : [])]
   return { required, allowed: new Set([...required, ...optional]), signed }

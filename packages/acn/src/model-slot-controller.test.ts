@@ -95,8 +95,16 @@ describe("model slot reconciliation", () => {
         drafterWithheld: false,
         drafterChoice: { _tag: "Auto" },
         contextChoice: { _tag: "Auto" },
+        projectorChoice: { _tag: "Auto" },
+    chatTemplateChoice: { _tag: "Model" },
+        reasoningDefault: { _tag: "Model" },
+        thinkingBudgetTokens: Option.none(),
         recommendedDrafter: Option.none(),
-        missingProjectorBytes: Option.none(),
+        primaryFileName: Option.none(),
+      hasProjector: false,
+    projectorPath: Option.none(),
+    chatTemplatePath: Option.none(),
+      missingProjectorBytes: Option.none(),
         acquisitionState: {
           _tag: "Unavailable",
           installation: {

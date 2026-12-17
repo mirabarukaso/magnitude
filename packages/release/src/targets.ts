@@ -181,13 +181,12 @@ export const cliOnlyArchive = (host: HostId) => `magnitude-cli-only-${host}.tar.
 /** Every file of a host's CLI-only payload, sorted. They sit directly at the archive root and run from one directory. */
 export const cliOnlyPayloadPaths = (host: HostId): readonly string[] => {
   const windows = host.startsWith("windows-")
+  // Hosted-update trust files are Desktop-only; CLI-only / portable never ships them.
   return [
     windows ? "magnitude.exe" : "magnitude",
     `${ACN_EXECUTABLE_NAME}${windows ? ".exe" : ""}`,
     "desktop-host.node",
     windows ? "magnitude-launcher.exe" : "magnitude-command",
-    "update-configuration.json",
-    "update-trust.json",
     "LICENSE",
   ].sort()
 }

@@ -13,12 +13,15 @@ import {
   type LocalModel,
   type LocalModelPart,
   type ModelId,
+  type ChatTemplateChoice,
+  type ProjectorChoice,
+  type ReasoningDefaultChoice,
 } from "@magnitudedev/sdk"
 import { useAgentClient } from "../state/agent-client-context"
 import { ClientEffectQuery } from "../state/client-effect-query"
 import { localModelsFromCatalog } from "../model-catalog/projection"
 
-export type LocalModelCommand = "install" | "cancel" | "dismiss" | "remove" | "load" | "drafter" | "context" | "hide" | "unhide"
+export type LocalModelCommand = "install" | "cancel" | "dismiss" | "remove" | "load" | "drafter" | "context" | "projector" | "chatTemplate" | "reasoning" | "hide" | "unhide"
 export interface LocalModelCommandFailure {
   readonly operation: LocalModelCommand
   readonly rejection: Option.Option<LocalModelMutationFailed>
@@ -77,6 +80,9 @@ const makeLocalModels = Effect.gen(function* () {
   const stop = effectQuery.Models.StopActiveLocalModel
   const setDrafter = effectQuery.Models.SetModelDrafter
   const setContext = effectQuery.Models.SetModelContext
+  const setProjector = effectQuery.Models.SetModelProjector
+  const setChatTemplate = effectQuery.Models.SetModelChatTemplate
+  const setReasoningDefault = effectQuery.Models.SetModelReasoningDefault
   const hide = effectQuery.Models.HideModel
   const unhide = effectQuery.Models.UnhideModel
   const addFromHuggingFace = effectQuery.Models.AddHuggingFaceModel
@@ -98,7 +104,7 @@ const makeLocalModels = Effect.gen(function* () {
   ))
   const unsupported = Atom.make((get) => Result.map(get(state), (models) => models.unsupported))
   const hidden = Atom.make((get) => Result.map(get(state), (models) => models.hidden))
-  const observeCommand = (mutation: typeof Models.LoadLocalModel | typeof Models.RemoveLocalModel | typeof Models.SyncLocalModel | typeof Models.DownloadModelPart | typeof Models.CancelLocalModelSync | typeof Models.AcknowledgeLocalModelSyncFailure | typeof Models.SetModelDrafter | typeof Models.SetModelContext | typeof Models.HideModel | typeof Models.UnhideModel, operation: LocalModelCommand) =>
+  const observeCommand = (mutation: typeof Models.LoadLocalModel | typeof Models.RemoveLocalModel | typeof Models.SyncLocalModel | typeof Models.DownloadModelPart | typeof Models.CancelLocalModelSync | typeof Models.AcknowledgeLocalModelSyncFailure | typeof Models.SetModelDrafter | typeof Models.SetModelContext | typeof Models.SetModelProjector | typeof Models.SetModelChatTemplate | typeof Models.SetModelReasoningDefault | typeof Models.HideModel | typeof Models.UnhideModel, operation: LocalModelCommand) =>
     Mutation.state({ filters: { mutation }, select: ({ input, result }: {
       readonly input: { readonly modelId: ModelId }
       readonly result: Result.Result<unknown, unknown>
@@ -112,6 +118,9 @@ const makeLocalModels = Effect.gen(function* () {
     observeCommand(Models.AcknowledgeLocalModelSyncFailure, "dismiss"), observeCommand(Models.RemoveLocalModel, "remove"),
     observeCommand(Models.LoadLocalModel, "load"), observeCommand(Models.SetModelDrafter, "drafter"),
     observeCommand(Models.SetModelContext, "context"),
+    observeCommand(Models.SetModelProjector, "projector"),
+    observeCommand(Models.SetModelChatTemplate, "chatTemplate"),
+    observeCommand(Models.SetModelReasoningDefault, "reasoning"),
     observeCommand(Models.HideModel, "hide"), observeCommand(Models.UnhideModel, "unhide"),
   ])
   const commandStatus = Atom.family((modelId: ModelId) => Atom.make(get => {
@@ -153,6 +162,15 @@ const makeLocalModels = Effect.gen(function* () {
       Mutation.execute(setDrafter, { modelId, drafter }).pipe(provideRegistry),
     setContext: (modelId: ModelId, context: ContextChoice) =>
       Mutation.execute(setContext, { modelId, context }).pipe(provideRegistry),
+    setProjector: (modelId: ModelId, projector: ProjectorChoice) =>
+      Mutation.execute(setProjector, { modelId, projector }).pipe(provideRegistry),
+    setChatTemplate: (modelId: ModelId, chatTemplate: ChatTemplateChoice) =>
+      Mutation.execute(setChatTemplate, { modelId, chatTemplate }).pipe(provideRegistry),
+    setReasoningDefault: (
+      modelId: ModelId,
+      reasoning: ReasoningDefaultChoice,
+      thinkingBudgetTokens: Option.Option<number> = Option.none(),
+    ) => Mutation.execute(setReasoningDefault, { modelId, reasoning, thinkingBudgetTokens }).pipe(provideRegistry),
     hide: (modelId: ModelId) => Mutation.execute(hide, { modelId }).pipe(provideRegistry),
     unhide: (modelId: ModelId) => Mutation.execute(unhide, { modelId }).pipe(provideRegistry),
     addFromHuggingFace: (input: {
@@ -186,6 +204,9 @@ export function useLocalModelMutations() {
   const stop = useAtomSet(useMemo(() => client.runtime.fn(() => Effect.flatMap(LocalModels, models => models.stop), { concurrent: true }), [client]))
   const setDrafter = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, drafter }: { readonly modelId: ModelId; readonly drafter: DrafterChoice }) => Effect.flatMap(LocalModels, models => models.setDrafter(modelId, drafter)), { concurrent: true }), [client]))
   const setContext = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, context }: { readonly modelId: ModelId; readonly context: ContextChoice }) => Effect.flatMap(LocalModels, models => models.setContext(modelId, context)), { concurrent: true }), [client]))
+  const setProjector = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, projector }: { readonly modelId: ModelId; readonly projector: ProjectorChoice }) => Effect.flatMap(LocalModels, models => models.setProjector(modelId, projector)), { concurrent: true }), [client]))
+  const setChatTemplate = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, chatTemplate }: { readonly modelId: ModelId; readonly chatTemplate: ChatTemplateChoice }) => Effect.flatMap(LocalModels, models => models.setChatTemplate(modelId, chatTemplate)), { concurrent: true }), [client]))
+  const setReasoningDefault = useAtomSet(useMemo(() => client.runtime.fn(({ modelId, reasoning, thinkingBudgetTokens }: { readonly modelId: ModelId; readonly reasoning: ReasoningDefaultChoice; readonly thinkingBudgetTokens: Option.Option<number> }) => Effect.flatMap(LocalModels, models => models.setReasoningDefault(modelId, reasoning, thinkingBudgetTokens)), { concurrent: true }), [client]))
   const hide = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.hide(modelId)), { concurrent: true }), [client]))
   const unhide = useAtomSet(useMemo(() => client.runtime.fn((modelId: ModelId) => Effect.flatMap(LocalModels, models => models.unhide(modelId)), { concurrent: true }), [client]))
   return {
@@ -198,6 +219,9 @@ export function useLocalModelMutations() {
     stop: useCallback(() => stop(), [stop]),
     setDrafter: useCallback((modelId: ModelId, drafter: DrafterChoice) => setDrafter({ modelId, drafter }), [setDrafter]),
     setContext: useCallback((modelId: ModelId, context: ContextChoice) => setContext({ modelId, context }), [setContext]),
+    setProjector: useCallback((modelId: ModelId, projector: ProjectorChoice) => setProjector({ modelId, projector }), [setProjector]),
+    setChatTemplate: useCallback((modelId: ModelId, chatTemplate: ChatTemplateChoice) => setChatTemplate({ modelId, chatTemplate }), [setChatTemplate]),
+    setReasoningDefault: useCallback((modelId: ModelId, reasoning: ReasoningDefaultChoice, thinkingBudgetTokens: Option.Option<number> = Option.none()) => setReasoningDefault({ modelId, reasoning, thinkingBudgetTokens }), [setReasoningDefault]),
     hide: useCallback((modelId: ModelId) => hide(modelId), [hide]),
     unhide: useCallback((modelId: ModelId) => unhide(modelId), [unhide]),
   }

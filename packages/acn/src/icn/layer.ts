@@ -47,6 +47,7 @@ import { ACN_VERSION } from "../version";
 import { hostDiscoveryEnvironment, resolveAutomaticLocations } from "./discovery-roots";
 import { localModelsConfiguration } from "../custom-models";
 import { HuggingFaceCredentialDeliveryLive } from "../hugging-face-credential-delivery";
+import { isPortableRuntime } from "../portable";
 import { AcnServiceLifecycle } from "../service-lifecycle";
 import { isContainerInstallation } from "../container";
 
@@ -110,6 +111,13 @@ const binarySource = (dataDir: string) => {
       ),
     };
   }
+  // Portable: never HTTP-fetch the engine from GitHub Releases.
+  if (isPortableRuntime(process.env)) {
+    return {
+      _tag: "Installation" as const,
+      path: join(dataDir, "engine", "installation.json"),
+    };
+  }
   return {
     _tag: "Release" as const,
     version: ACN_VERSION,
@@ -128,7 +136,10 @@ const binarySource = (dataDir: string) => {
 const resolveModelStore = (dataDir: string) =>
   Effect.gen(function* () {
     const storage = yield* MagnitudeStorage;
-    const configured = yield* storage.config.load().pipe(
+    const fromEnv = Option.fromNullable(process.env.MAGNITUDE_MODELS_DIR?.trim()).pipe(
+      Option.filter((value) => value.length > 0),
+    );
+    const configured = Option.isSome(fromEnv) ? fromEnv : yield* storage.config.load().pipe(
       Effect.map((config) => config.modelsDirectory),
       Effect.tapError((error) =>
         Effect.logWarning("Could not read modelsDirectory from config.json; using the default model store").pipe(
@@ -496,10 +507,12 @@ export const makeAcnIcn = (dataDir: string = defaultDataDir()) => {
   );
   const supervisedProcess = Layer.provideMerge(makeSupervision(), process);
   const withClient = Layer.provideMerge(makeIcnClient().pipe(Layer.provide(icnHttpClient)), supervisedProcess);
-  const withHubCredential = Layer.provideMerge(
-    HuggingFaceCredentialDeliveryLive.pipe(Layer.provideMerge(makeIcnHuggingFaceCredential())),
-    withClient,
-  );
+  const withHubCredential = isPortableRuntime(process.env)
+    ? withClient
+    : Layer.provideMerge(
+      HuggingFaceCredentialDeliveryLive.pipe(Layer.provideMerge(makeIcnHuggingFaceCredential())),
+      withClient,
+    );
   const withEvents = Layer.provideMerge(makeIcnEvents(), withHubCredential);
   const withHardware = Layer.provideMerge(makeIcnHardware(), withEvents);
   const withExplore = Layer.provideMerge(makeIcnExplore(), withHardware);

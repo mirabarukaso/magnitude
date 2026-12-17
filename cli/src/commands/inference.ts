@@ -1,10 +1,16 @@
 import type { Command } from "@commander-js/extra-typings"
+import { isMagnitudePortable } from "@magnitudedev/daemon-management/desktop-native"
 
 const loadRuntime = () => import("./inference-runtime")
 
 const JSON_HELP = "Print one machine-readable JSON document"
 const DRAFTER_HELP = "auto (the preselected drafter), none, built-in, a model ID, a Hugging Face reference, or a GGUF path"
 const CONTEXT_HELP = "auto (largest fitting size at least 32K), a size such as 24k, 48k, 64k, or 1m, or an exact token count"
+
+const refuseHub = () => {
+  console.error("Hugging Face Hub is removed in portable Magnitude. Use a local model directory.")
+  process.exitCode = 1
+}
 
 export const registerInferenceCommands = (program: Command): void => {
   program.command("hardware")
@@ -48,34 +54,67 @@ export const registerInferenceCommands = (program: Command): void => {
     .option("--all", "Also list models that can't run and hidden models")
     .option("--json", JSON_HELP)
     .action((options) => loadRuntime().then(({ execute, listModels }) => execute(listModels(options))))
-  models.command("recommend")
-    .description("Show the tested models recommended for this computer, each at the quant chosen for it")
-    .option("--country <code>", "Only models whose developer is from this country (ISO 3166-1 alpha-2, such as US)")
-    .option("--limit <count>", "Maximum recommendations to show", "10")
+  if (isMagnitudePortable(process.env)) {
+    const refuseExplore = () => {
+      console.error("Explore / curated recommendations are removed in portable Magnitude. Use a local model directory.")
+      process.exitCode = 1
+    }
+    models.command("recommend")
+      .description("Explore recommendations are removed in portable Magnitude")
+      .action(refuseExplore)
+    models.command("families")
+      .description("Explore model families are removed in portable Magnitude")
+      .action(refuseExplore)
+    models.command("search")
+      .description("Hugging Face search is removed in portable Magnitude")
+      .argument("[query]")
+      .action(refuseHub)
+    models.command("pull")
+      .description("Hugging Face pull is removed in portable Magnitude")
+      .argument("[model]")
+      .action(refuseHub)
+  } else {
+    models.command("recommend")
+      .description("Show the tested models recommended for this computer, each at the quant chosen for it")
+      .option("--country <code>", "Only models whose developer is from this country (ISO 3166-1 alpha-2, such as US)")
+      .option("--limit <count>", "Maximum recommendations to show", "10")
+      .option("--json", JSON_HELP)
+      .action((options) => loadRuntime().then(({ execute, showRecommendations }) =>
+        execute(showRecommendations(options.country, options.limit, options))))
+    models.command("search")
+      .description("Search Hugging Face for GGUF models, with how each one's recommended quant runs here")
+      .argument("<query>", "Model name or words to search for")
+      .option("--limit <count>", "Results per page, from 1 to 50")
+      .option("--more <cursor>", "The next page, from the command a previous page printed")
+      .option("--json", JSON_HELP)
+      .action((query, options) => loadRuntime().then(({ execute, searchHuggingFace }) => execute(searchHuggingFace(query, options))))
+    models.command("pull")
+      .description("Download or update a model, or add a model from Hugging Face")
+      .argument("<model>", "Model ID, Hugging Face link, or owner/repo[:QUANT]")
+      .option("--drafter <drafter>", DRAFTER_HELP)
+      .option("--context <context>", CONTEXT_HELP)
+      .option("--force", "Download a Hugging Face version that needs more memory than this computer can provide")
+      .option("--only <component>", "Download only one missing component of a recommended model: projector (image input) or drafter")
+      .option("--json", JSON_HELP)
+      .action((model, options) => loadRuntime().then(({ execute, pullModel }) => execute(pullModel(model, options))))
+    models.command("families")
+      .description("List the model families Magnitude runs")
+      .option("--json", JSON_HELP)
+      .action((options) => loadRuntime().then(({ execute, showFamilies }) => execute(showFamilies(options))))
+  }
+  models.command("refresh")
+    .description("Rescan configured model directories and refresh the local model list (no assessment)")
     .option("--json", JSON_HELP)
-    .action((options) => loadRuntime().then(({ execute, showRecommendations }) =>
-      execute(showRecommendations(options.country, options.limit, options))))
-  models.command("search")
-    .description("Search Hugging Face for GGUF models, with how each one's recommended quant runs here")
-    .argument("<query>", "Model name or words to search for")
-    .option("--limit <count>", "Results per page, from 1 to 50")
-    .option("--more <cursor>", "The next page, from the command a previous page printed")
+    .action((options) => loadRuntime().then(({ execute, refreshModels }) => execute(refreshModels(options))))
+  models.command("assess")
+    .description("Manually start local model assessment and enrichment (portable / manual mode)")
     .option("--json", JSON_HELP)
-    .action((query, options) => loadRuntime().then(({ execute, searchHuggingFace }) => execute(searchHuggingFace(query, options))))
+    .action((options) => loadRuntime().then(({ execute, assessModels }) => execute(assessModels(options))))
   models.command("show")
     .description("Show a model's quants, placement, and speed on this computer without changing anything")
     .argument("<model>", "Model ID, Hugging Face link, or owner/repo[:QUANT]")
     .option("--json", JSON_HELP)
     .action((model, options) => loadRuntime().then(({ execute, showModel }) => execute(showModel(model, options))))
-  models.command("pull")
-    .description("Download or update a model, or add a model from Hugging Face")
-    .argument("<model>", "Model ID, Hugging Face link, or owner/repo[:QUANT]")
-    .option("--drafter <drafter>", DRAFTER_HELP)
-    .option("--context <context>", CONTEXT_HELP)
-    .option("--force", "Download a Hugging Face version that needs more memory than this computer can provide")
-    .option("--only <component>", "Download only one missing component of a recommended model: projector (image input) or drafter")
-    .option("--json", JSON_HELP)
-    .action((model, options) => loadRuntime().then(({ execute, pullModel }) => execute(pullModel(model, options))))
   models.command("cancel")
     .description("Cancel an active model download or update")
     .argument("<model-id>", "Model ID from `magnitude models list`")
@@ -147,9 +186,4 @@ export const registerInferenceCommands = (program: Command): void => {
     .argument("<location>", "huggingface-cache, lm-studio, llama-cpp, or ollama")
     .option("--json", JSON_HELP)
     .action((location, options) => loadRuntime().then(({ execute, setModelLocationEnabled }) => execute(setModelLocationEnabled(location, false, options))))
-
-  models.command("families")
-    .description("List the model families Magnitude runs")
-    .option("--json", JSON_HELP)
-    .action((options) => loadRuntime().then(({ execute, showFamilies }) => execute(showFamilies(options))))
 }

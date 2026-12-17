@@ -1,6 +1,7 @@
 import { FileSystem } from "@effect/platform"
 import { GlobalStorage, makeGlobalStorage, makeConfigStorage, MagnitudeConfigSchema, readStructuredFile } from "@magnitudedev/storage"
 import { Context, Effect, Option, Schema } from "effect"
+import { isMagnitudePortable } from "./magnitude-paths"
 
 export class UpdatePreferencesFailed extends Schema.TaggedError<UpdatePreferencesFailed>()("UpdatePreferencesFailed", {
   message: Schema.String,
@@ -28,9 +29,9 @@ export const makeUpdatePreferences = (clientDataDirectory: string) => Effect.gen
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.flatMap(result => result._tag === "Invalid" ? Effect.fail(result.error)
         : Effect.succeed<UpdatePreference>(result._tag === "Missing"
-          ? { autoDownload: true, pinnedVersion: Option.none() }
+          ? { autoDownload: !isMagnitudePortable(process.env), pinnedVersion: Option.none() }
           : {
-              autoDownload: Option.getOrElse(result.value.autoDownloadUpdates, () => true),
+              autoDownload: Option.getOrElse(result.value.autoDownloadUpdates, () => !isMagnitudePortable(process.env)),
               pinnedVersion: result.value.pinnedVersion,
             })),
       Effect.mapError(() => new UpdatePreferencesFailed({ message: "Update preferences could not be read. Automatic downloads are paused." })),

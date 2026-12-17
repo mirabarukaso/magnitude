@@ -10,9 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { basename, resolve } from "node:path"
-import { Effect, Option, Schema } from "effect"
-import { BunContext } from "@effect/platform-bun"
-import { validateLinuxDesktopInstaller } from "./build/desktop-linux"
+import { Option, Schema } from "effect"
 import { linuxPackageFormats } from "../src/linux-package"
 import {
   releaseTag,
@@ -130,12 +128,7 @@ const validateLayout = async (
       return
     }
     if (host === "linux-arm64-gnu" || host === "linux-x64-gnu") {
-      const format = linuxPackageFormats(host === "linux-arm64-gnu" ? "arm64" : "x64").find(format => artifact.id === `desktop-${host}-${format}`)
-      if (format === undefined) throw new Error(`Unexpected Linux desktop artifact ${artifact.id}`)
-      await Effect.runPromise(validateLinuxDesktopInstaller({
-        file: archive, format, arch: host === "linux-arm64-gnu" ? "arm64" : "x64", version, revision: ACN_COORDINATION_REVISION,
-      }).pipe(Effect.provide(BunContext.layer)))
-      return
+      throw new Error(`Desktop packaging was removed on the portable branch (refusing ${artifact.id})`)
     }
     if (host !== "darwin-arm64" && host !== "darwin-x64") throw new Error(`Unsupported desktop artifact host ${host}`)
     if (artifact.id === `desktop-update-${host}`) {

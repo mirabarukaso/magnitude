@@ -647,6 +647,23 @@ impl TemplateBundle {
         &self.variants[&self.default].variant.source
     }
 
+    /// A bundle whose default variant source is replaced (file override / custom template).
+    pub fn with_replaced_default_source(&self, source: String) -> Result<Self, String> {
+        let variants = self
+            .variants
+            .values()
+            .map(|entry| {
+                let mut variant = entry.variant.clone();
+                if variant.name == self.default {
+                    variant.source = source.clone();
+                    variant.provenance = "file-override".into();
+                }
+                variant
+            })
+            .collect();
+        Self::new(variants, self.default.clone(), self.special_tokens.clone())
+    }
+
     fn default_entry(&self) -> Result<&VariantEntry, String> {
         self.variants
             .get(&self.default)

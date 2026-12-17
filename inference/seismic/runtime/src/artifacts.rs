@@ -266,13 +266,18 @@ fn cache_directory(environment: &impl Environment) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         let caches = if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" };
-        var("XDG_CACHE_HOME")
+        var("MAGNITUDE_CACHE_ROOT")
+            .or_else(|| var("XDG_CACHE_HOME"))
             .or_else(|| var("HOME").map(|home| home.join(caches)))
             .or_else(|| environment.account_home().filter(|home| home.is_absolute()).map(|home| home.join(caches)))
     }
     #[cfg(windows)]
     {
-        environment.local_app_data().filter(|path| path.is_absolute()).or_else(|| var("LOCALAPPDATA"))
+        // Portable installs set MAGNITUDE_CACHE_ROOT / XDG_CACHE_HOME under MAGNITUDE_HOME.
+        var("MAGNITUDE_CACHE_ROOT")
+            .or_else(|| var("XDG_CACHE_HOME"))
+            .or_else(|| environment.local_app_data().filter(|path| path.is_absolute()))
+            .or_else(|| var("LOCALAPPDATA"))
     }
 }
 
@@ -510,14 +515,21 @@ mod tests {
         assert_eq!(cache(&[], None), None);
     }
 
-    /// Windows: the profile's local application data, then `LOCALAPPDATA`.
+    /// Windows: MAGNITUDE_CACHE_ROOT, then XDG_CACHE_HOME, then the profile / LOCALAPPDATA.
     #[test]
     #[cfg(windows)]
     fn the_windows_cache_is_the_profile_then_localappdata() {
         let local = [("LOCALAPPDATA", r"D:\env\Local")];
+        assert_eq!(
+            cache(&[("MAGNITUDE_CACHE_ROOT", r"F:\portable\.magnitude\cache"), local[0]], Some(r"C:\Users\a\AppData\Local")),
+            Some(PathBuf::from(r"F:\portable\.magnitude\cache")),
+        );
+        assert_eq!(
+            cache(&[("XDG_CACHE_HOME", r"F:\portable\cache"), local[0]], Some(r"C:\Users\a\AppData\Local")),
+            Some(PathBuf::from(r"F:\portable\cache")),
+        );
         assert_eq!(cache(&local, Some(r"C:\Users\a\AppData\Local")), Some(PathBuf::from(r"C:\Users\a\AppData\Local")));
         assert_eq!(cache(&local, None), Some(PathBuf::from(r"D:\env\Local")));
-        assert_eq!(cache(&[("XDG_CACHE_HOME", r"C:\xdg"), ("HOME", r"C:\home")], None), None);
     }
 
     /// With no cache directory anywhere, the user's store is kept in

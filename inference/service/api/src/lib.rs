@@ -33,9 +33,10 @@ use magnitude_service_contracts::models::{
     LocalModelsResponse, ModelAssessment, ModelAssessmentDomainSnapshot, ModelAssessmentEntryState,
     ModelAssessmentSubject, ModelAssessments, ModelAssessmentsSnapshot, ModelCandidate,
     ModelCandidates, ModelCapabilities, ModelDownload, ModelDownloadId, ModelDownloads,
-    ModelDownloadsResponse, ModelId, ModelInstance, ModelInstanceId, ModelInstancesInvalidation,
-    ModelInstancesSnapshot, ModelLoadDevice, ModelLoadPlan, ModelMeshPlacement, ParsedModelId,
-    StartModelDownloadRequest, StartModelDownloadResponse, TightFitContext,
+    ModelDownloadsResponse, ModelId, ModelInstance, ModelInstanceId, ModelInstanceLifecycle,
+    ModelInstancesInvalidation, ModelInstancesSnapshot, ModelLoadDevice, ModelLoadPlan,
+    ModelMeshPlacement, ModelReasoningCapabilities, ParsedModelId, StartModelDownloadRequest,
+    StartModelDownloadResponse, TightFitContext,
 };
 use magnitude_service_contracts::{
     DeviceSelectionMode, ExecutionBackend, HardwareDeviceController, HardwareDeviceSelection,
@@ -141,6 +142,23 @@ pub struct OpenAiTopProvider {
 pub struct OpenAiModelsResponse {
     pub object: &'static str,
     pub data: Vec<OpenAiModel>,
+}
+
+/// llama.cpp-compatible server props: enough for clients that probe `n_ctx` when `/v1/models`
+/// does not carry a context they read.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct LlamaServerProps {
+    pub n_ctx: u32,
+    pub total_slots: u32,
+    pub model_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub default_generation_settings: LlamaDefaultGenerationSettings,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct LlamaDefaultGenerationSettings {
+    pub n_ctx: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -407,6 +425,7 @@ pub fn app(state: AppState, serving: magnitude_serving::Serving) -> Router {
             put(configure_hugging_face_credential),
         )
         .route("/v1/models", get(standard_models))
+        .route("/props", get(llama_server_props))
         .route("/openapi.json", get(serve_openapi))
         .with_state(state.clone())
         .merge(magnitude_serving::router(serving));
@@ -1736,7 +1755,7 @@ async fn standard_models(
         .snapshot()
         .await
         .map_err(ApiError::from_inventory)?;
-    let offered = offered_models(&assessment_snapshot);
+    let listings = listed_models(&assessment_snapshot);
     let data = local
         .models
         .into_iter()
@@ -1744,9 +1763,15 @@ async fn standard_models(
             let LocalModelState::Ready { .. } = &model.state else {
                 return None;
             };
-            let offered = offered.get(&ModelAssessmentSubject {
+            let subject = ModelAssessmentSubject {
                 model_id: model.model_id.clone(),
-            })?;
+            };
+            let listing = match listings.get(&subject) {
+                Some(ListingDecision::Omit) => return None,
+                Some(ListingDecision::Offer(offered)) => offered.clone(),
+                None => provisional_listing(&model),
+            };
+            let capabilities = listing_capabilities_for_model(&model, listing.capabilities);
             let (owned_by, name, description) = match explore_by_id.get(&model.model_id) {
                 Some(explore) => (
                     "magnitude",
@@ -1755,23 +1780,36 @@ async fn standard_models(
                 ),
                 None => {
                     let (owned_by, description) = local_model_source(&model);
-                    (owned_by, model.display_name, description)
+                    (owned_by, model.display_name.clone(), description)
                 }
             };
-            open_ai_model(
+            Some(open_ai_model(
                 model.model_id.to_string(),
                 owned_by,
                 name,
                 description,
-                offered.served.context_length,
-                offered.capabilities.clone(),
-            )
+                listing.context_length,
+                capabilities,
+            ))
         })
         .collect();
     Ok(Json(OpenAiModelsResponse {
         object: "list",
         data,
     }))
+}
+
+#[utoipa::path(get, path = "/props", operation_id = "llamaServerProps", tag = "inference",
+    responses(
+        (status = 200, description = "llama.cpp-compatible server props", body = LlamaServerProps),
+        (status = 500, description = "Model discovery failed", body = ErrorResponse)
+    )
+)]
+#[tracing::instrument(name = "icn.inference.props", skip_all, err(Debug))]
+async fn llama_server_props(
+    State(state): State<AppState>,
+) -> Result<Json<LlamaServerProps>, ApiError> {
+    Ok(Json(build_llama_server_props(&state).await?))
 }
 
 /// The `owned_by` label and description of a local model, which name where its files came from.
@@ -1801,15 +1839,25 @@ fn local_model_source(model: &LocalModel) -> (&'static str, String) {
     }
 }
 
-/// What an offered model serves: its capabilities, at the context it is served at.
-struct OfferedModel {
+/// What a listed model serves: its capabilities, at the context clients should size to.
+#[derive(Clone)]
+struct ListedModel {
     capabilities: ModelCapabilities,
-    served: magnitude_service_contracts::models::ServingProfile,
+    context_length: u32,
 }
 
-/// Every offered model: one whose assessment is `Fits`. A model that does not fit or that the
-/// engine cannot run is never offered for inference.
-fn offered_models(snapshot: &ModelAssessmentsSnapshot) -> BTreeMap<ModelAssessmentSubject, OfferedModel> {
+/// Assessment outcome for OpenAI listing: offer with known served context, or omit (does not fit /
+/// unsupported). Models with no assessed entry yet fall through to a provisional listing.
+enum ListingDecision {
+    Offer(ListedModel),
+    Omit,
+}
+
+/// Every assessed local model that either Fits (offered) or is known not to run (omitted). Assessing
+/// and pending entries are left out so callers can still provisional-list Ready models.
+fn listed_models(
+    snapshot: &ModelAssessmentsSnapshot,
+) -> BTreeMap<ModelAssessmentSubject, ListingDecision> {
     let entries = match &snapshot.models {
         ModelAssessmentDomainSnapshot::Available { entries, .. } => entries.as_slice(),
         ModelAssessmentDomainSnapshot::Pending { .. } => &[],
@@ -1824,21 +1872,71 @@ fn offered_models(snapshot: &ModelAssessmentsSnapshot) -> BTreeMap<ModelAssessme
             } => match profiles.first() {
                 Some(ModelAssessment::Fits { served, .. }) => Some((
                     entry.subject.clone(),
-                    OfferedModel {
+                    ListingDecision::Offer(ListedModel {
                         capabilities: capabilities.clone(),
-                        served: served.clone(),
-                    },
+                        context_length: served.context_length,
+                    }),
                 )),
-                _ => None,
+                Some(ModelAssessment::DoesNotFit { .. } | ModelAssessment::Unsupported { .. }) => {
+                    Some((entry.subject.clone(), ListingDecision::Omit))
+                }
+                None => None,
             },
             ModelAssessmentEntryState::Assessing | ModelAssessmentEntryState::Dropped => None,
         })
         .collect()
 }
 
-/// An offered model's OpenAI listing entry. A model that supports reasoning but has no default
-/// effort is an incomplete assessment: it is left out of the listing rather than taking down every
-/// other model's entry.
+/// Context and capabilities before assessment finishes: GGUF / inventory profile (or an explicit
+/// Fixed choice), with vision inferred from a bound projector file.
+fn provisional_listing(model: &LocalModel) -> ListedModel {
+    let context_length = match model.context_choice {
+        ContextChoice::Fixed { tokens } => tokens,
+        ContextChoice::Auto => model.profile.context_length,
+    };
+    ListedModel {
+        context_length,
+        capabilities: listing_capabilities_for_model(
+            model,
+            ModelCapabilities {
+                vision: model.projector.is_some(),
+                tools: false,
+                structured_output: false,
+                reasoning: ModelReasoningCapabilities {
+                    supported: false,
+                    efforts: Vec::new(),
+                    default_effort: None,
+                },
+            },
+        ),
+    }
+}
+
+/// Assessment (or inventory) capabilities, with `projector: None` forcing text-only advertising.
+fn listing_capabilities_for_model(
+    model: &LocalModel,
+    mut capabilities: ModelCapabilities,
+) -> ModelCapabilities {
+    if model.projector_choice == magnitude_service_contracts::models::ProjectorChoice::None {
+        capabilities.vision = false;
+    }
+    capabilities
+}
+
+/// Offered Fits subjects only — used by residency/admission paths that must not provisional-list.
+#[cfg(test)]
+fn offered_models(snapshot: &ModelAssessmentsSnapshot) -> BTreeMap<ModelAssessmentSubject, ListedModel> {
+    listed_models(snapshot)
+        .into_iter()
+        .filter_map(|(subject, decision)| match decision {
+            ListingDecision::Offer(listed) => Some((subject, listed)),
+            ListingDecision::Omit => None,
+        })
+        .collect()
+}
+
+/// An offered model's OpenAI listing entry. Reasoning models without a template default still list,
+/// with `default_effort: "none"` and `default_enabled: false`.
 fn open_ai_model(
     id: String,
     owned_by: &'static str,
@@ -1846,39 +1944,59 @@ fn open_ai_model(
     description: String,
     context_length: u32,
     capabilities: magnitude_service_contracts::models::ModelCapabilities,
-) -> Option<OpenAiModel> {
-    let mut supported_parameters = vec!["max_tokens"];
+) -> OpenAiModel {
+    let mut supported_parameters = vec![
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "presence_penalty",
+        "frequency_penalty",
+        "stop",
+        "seed",
+    ];
     if capabilities.tools {
         supported_parameters.extend(["tools", "tool_choice"]);
     }
     if capabilities.structured_output {
         supported_parameters.extend(["structured_outputs", "response_format"]);
     }
-    let reasoning = match (
-        capabilities.reasoning.supported,
-        capabilities.reasoning.default_effort,
-    ) {
-        (false, _) => None,
-        (true, Some(default_effort)) => {
-            supported_parameters.extend(["reasoning", "reasoning_effort"]);
-            Some(OpenAiModelReasoning {
-                default_enabled: default_effort != "none",
-                mandatory: !capabilities
-                    .reasoning
-                    .efforts
-                    .iter()
-                    .any(|effort| effort == "none"),
-                supported_efforts: capabilities.reasoning.efforts,
-                default_effort,
-            })
-        }
-        (true, None) => return None,
+    let reasoning = if capabilities.reasoning.supported {
+        supported_parameters.extend([
+            "reasoning",
+            "reasoning_effort",
+            "enable_thinking",
+            "thinking_budget_tokens",
+            "chat_template_kwargs",
+        ]);
+        let default_effort = capabilities
+            .reasoning
+            .default_effort
+            .clone()
+            .unwrap_or_else(|| "none".to_owned());
+        Some(OpenAiModelReasoning {
+            default_enabled: default_effort != "none",
+            mandatory: !capabilities
+                .reasoning
+                .efforts
+                .iter()
+                .any(|effort| effort == "none"),
+            supported_efforts: if capabilities.reasoning.efforts.is_empty() {
+                vec!["none".to_owned()]
+            } else {
+                capabilities.reasoning.efforts
+            },
+            default_effort,
+        })
+    } else {
+        None
     };
     let mut input_modalities = vec!["text"];
     if capabilities.vision {
         input_modalities.push("image");
     }
-    Some(OpenAiModel {
+    OpenAiModel {
         id,
         object: "model",
         created: 0,
@@ -1896,6 +2014,80 @@ fn open_ai_model(
             context_length,
             max_completion_tokens: connector_max_output_tokens(context_length),
         },
+    }
+}
+
+async fn build_llama_server_props(state: &AppState) -> Result<LlamaServerProps, ApiError> {
+    let local = local_models_domain(state)?
+        .list_local()
+        .await
+        .map_err(ApiError::from_inventory)?;
+    let assessment_snapshot = state
+        .model_assessments
+        .as_ref()
+        .ok_or_else(|| ApiError::server("model assessments are not configured"))?
+        .snapshot()
+        .await
+        .map_err(ApiError::from_inventory)?;
+    let listings = listed_models(&assessment_snapshot);
+    let mut candidates = local
+        .models
+        .into_iter()
+        .filter_map(|model| {
+            let LocalModelState::Ready { .. } = &model.state else {
+                return None;
+            };
+            let subject = ModelAssessmentSubject {
+                model_id: model.model_id.clone(),
+            };
+            let listing = match listings.get(&subject) {
+                Some(ListingDecision::Omit) => return None,
+                Some(ListingDecision::Offer(offered)) => offered.clone(),
+                None => provisional_listing(&model),
+            };
+            let path = model
+                .files
+                .first()
+                .map(|file| file.path.display().to_string())
+                .unwrap_or_else(|| model.model_id.to_string());
+            Some((model.model_id, path, listing.context_length))
+        })
+        .collect::<Vec<_>>();
+    let loaded_id = if let Some(controller) = &state.model_controller {
+        let snapshot = controller
+            .instances()
+            .await
+            .map_err(ApiError::from_inventory)?;
+        snapshot.instances.into_iter().rev().find_map(|instance| {
+            matches!(instance.lifecycle, ModelInstanceLifecycle::Ready { .. })
+                .then_some(instance.model_id)
+        })
+    } else {
+        None
+    };
+    if let Some(loaded_id) = &loaded_id {
+        if let Some(index) = candidates
+            .iter()
+            .position(|(model_id, _, _)| model_id == loaded_id)
+        {
+            candidates.swap(0, index);
+        }
+    }
+    let Some((model_id, model_path, n_ctx)) = candidates.into_iter().next() else {
+        return Ok(LlamaServerProps {
+            n_ctx: 4_096,
+            total_slots: 1,
+            model_path: String::new(),
+            model: None,
+            default_generation_settings: LlamaDefaultGenerationSettings { n_ctx: 4_096 },
+        });
+    };
+    Ok(LlamaServerProps {
+        n_ctx,
+        total_slots: 1,
+        model_path,
+        model: Some(model_id.to_string()),
+        default_generation_settings: LlamaDefaultGenerationSettings { n_ctx },
     })
 }
 
@@ -1941,6 +2133,7 @@ mod document {
             cancel_model_download,
             acknowledge_model_download_failure,
             standard_models,
+            llama_server_props,
             search_hugging_face_models,
             check_hugging_face_repository,
             resolve_hugging_face_repository,
@@ -1991,6 +2184,8 @@ mod document {
             OpenAiModelReasoning,
             OpenAiTopProvider,
             OpenAiModelsResponse,
+            LlamaServerProps,
+            LlamaDefaultGenerationSettings,
             HuggingFaceModelSearchRequest,
             HuggingFaceModelSearchResults,
             HuggingFaceRepositoryCheckRequest,
@@ -2448,8 +2643,7 @@ mod tests {
                     default_effort: Some("high".to_owned()),
                 },
             },
-        )
-        .expect("listed model");
+        );
 
         let value = serde_json::to_value(model).expect("serializable model");
         assert_eq!(value["context_length"], 65_536);
@@ -2465,8 +2659,10 @@ mod tests {
         assert_eq!(value["reasoning"]["default_effort"], "high");
         assert_eq!(value["reasoning"]["mandatory"], false);
         let params = value["supported_parameters"].as_array().expect("parameters");
+        assert!(params.contains(&json!("temperature")));
         assert!(params.contains(&json!("reasoning")));
         assert!(params.contains(&json!("reasoning_effort")));
+        assert!(params.contains(&json!("enable_thinking")));
     }
 
     #[tokio::test]
@@ -3210,6 +3406,8 @@ mod tests {
             }],
             size_bytes: 100,
             projector: None,
+            projector_choice: magnitude_service_contracts::models::ProjectorChoice::Auto,
+            chat_template_choice: Default::default(),
             drafter: None,
             drafter_pending: false,
             drafter_withheld: false,
@@ -3220,6 +3418,8 @@ mod tests {
                 context_length: 8192,
             },
             context_choice: ContextChoice::Auto,
+            reasoning_default: magnitude_service_contracts::models::ReasoningDefaultChoice::Model,
+            thinking_budget_tokens: None,
             update_commit: None,
             legacy_aliases: Vec::new(),
             state: LocalModelState::Ready {
@@ -4142,7 +4342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standard_models_omit_a_reasoning_model_without_a_default_effort() {
+    async fn standard_models_list_a_reasoning_model_without_a_default_effort() {
         let mut entry = assessed_entry(
             ModelAssessmentSubject {
                 model_id: local_model_id(),
@@ -4165,7 +4365,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["data"], json!([]));
+        assert_eq!(body["data"][0]["id"], local_model_id().to_string());
+        assert_eq!(body["data"][0]["reasoning"]["default_effort"], "none");
+        assert_eq!(body["data"][0]["reasoning"]["default_enabled"], false);
     }
 
     #[tokio::test]
@@ -4174,6 +4376,55 @@ mod tests {
             let body = standard_models_with_custom_assessment(assessment).await;
             assert_eq!(body["data"], json!([]));
         }
+    }
+
+    #[tokio::test]
+    async fn standard_models_list_unassessed_ready_models_with_inventory_context() {
+        let assessments = Arc::new(StubModelAssessments(ModelAssessmentsSnapshot {
+            revision: 1,
+            environment_id: magnitude_service_contracts::models::AssessmentEnvironmentId(
+                "environment".to_owned(),
+            ),
+            models: ModelAssessmentDomainSnapshot::Pending { source_revision: 4 },
+            measurement: magnitude_service_contracts::models::MeasurementState::Measured,
+        }));
+        let state = local_models_state(StubLocalModels::new()).with_model_assessments(assessments);
+        let (status, body) = send(
+            test_app(state),
+            Request::get("/v1/models").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"][0]["id"], local_model_id().to_string());
+        assert_eq!(body["data"][0]["context_length"], 8192);
+        assert_eq!(body["data"][0]["top_provider"]["context_length"], 8192);
+    }
+
+    #[tokio::test]
+    async fn llama_props_expose_n_ctx_from_the_listed_model() {
+        let body = standard_models_with_custom_assessment(fits_assessment()).await;
+        assert_eq!(body["data"][0]["context_length"], 8192);
+
+        let assessments = Arc::new(StubModelAssessments(assessments_snapshot(vec![
+            assessed_entry(
+                ModelAssessmentSubject {
+                    model_id: local_model_id(),
+                },
+                fits_assessment(),
+            ),
+        ])));
+        let state = local_models_state(StubLocalModels::new()).with_model_assessments(assessments);
+        let (status, body) = send(
+            test_app(state),
+            Request::get("/props").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["n_ctx"], 8192);
+        assert_eq!(body["default_generation_settings"]["n_ctx"], 8192);
+        assert_eq!(body["total_slots"], 1);
+        assert_eq!(body["model"], local_model_id().to_string());
+        assert_eq!(body["model_path"], "/models/fine-tune.gguf");
     }
 
     #[test]

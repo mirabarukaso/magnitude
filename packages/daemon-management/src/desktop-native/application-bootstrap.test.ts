@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { mkdtemp, mkdir, writeFile, symlink, rm, realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { join, posix } from "node:path"
 import { tmpdir } from "node:os"
 import { NodeContext } from "@effect/platform-node"
 import { Effect } from "effect"
@@ -28,7 +28,7 @@ describe("application bootstrap selection", () => {
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 
-  it("recognises a standalone installation through its command link, and only with its service beside it", async () => {
+  it.skipIf(process.platform === "win32")("recognises a standalone installation through its command link, and only with its service beside it", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "magnitude-standalone-runtime-")))
     try {
       const version = join(root, "cli", "1.0.0")
@@ -59,10 +59,30 @@ describe("application bootstrap selection", () => {
       .toEqual({ dataDirectory: "/home/user/.magnitude", isolated: false, port: 10250, endpoint: "http://127.0.0.1:10250" })
   })
 
+  it("places portable production data under MAGNITUDE_HOME without isolating", () => {
+    const profile = resolveApplicationProfile({
+      runtime: installed, home: "/portable", platform: "linux", acceptance: false,
+      environment: { MAGNITUDE_HOME: "/portable" },
+    })
+    expect(profile).toEqual({
+      dataDirectory: "/portable/.magnitude", isolated: false, port: 10100, endpoint: "http://127.0.0.1:10100",
+    })
+  })
+
+  it("honors MAGNITUDE_DATA_DIR as a production override", () => {
+    const profile = resolveApplicationProfile({
+      runtime: installed, home: "/portable", platform: "linux", acceptance: false,
+      environment: { MAGNITUDE_DATA_DIR: "/portable/data", MAGNITUDE_PORT: "10250" },
+    })
+    expect(profile).toEqual({
+      dataDirectory: "/portable/data", isolated: false, port: 10250, endpoint: "http://127.0.0.1:10250",
+    })
+  })
+
   it("reads network.port from config.json and lets MAGNITUDE_PORT override it", async () => {
     const root = await mkdtemp(join(tmpdir(), "magnitude-profile-port-"))
     try {
-      const dataDirectory = join(root, ".magnitude")
+      const dataDirectory = posix.join(root, ".magnitude")
       await mkdir(dataDirectory, { recursive: true })
       await writeFile(join(dataDirectory, "config.json"), JSON.stringify({ network: { port: 10200 } }))
 

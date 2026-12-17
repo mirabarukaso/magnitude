@@ -9,6 +9,7 @@ import type { RunnableFamily } from "./explore-view"
 import type { OwnedModel, UnrunnableFile } from "./your-models"
 import type { GpuSplitSlice, PlacementPhrase, PlacementTier, QuantView } from "./view"
 import { interconnectLabel } from "./parts"
+import { PORTABLE_CLI_UI } from "../../portable-strip"
 
 export const methodName: Record<SpeculativeMethod["_tag"], string> = { Mtp: "MTP", DFlash: "DFlash", DFlash2: "DFlash 2", DSpark: "DSpark", LiLiCorr: "LiLiCorr" }
 
@@ -172,14 +173,54 @@ export const onThisComputer = (model: LocalModel) => {
 export const quantOf = (model: LocalModel, memory: ServingMemory): QuantView => {
   const sizeBytes = localModelSizeBytes(model)
   const customContext = model.contextChoice?._tag === "Fixed" ? model.contextChoice.tokens : null
-  return quantView({ key: model.modelId, name: quantNameOf(model), repository: repositoryOf(model), sizeBytes, downloadBytes: sizeBytes, customContext }, assessmentOf(model), memory, model.servingState._tag === "Assessing")
+  // Portable idle assessment maps to servingState Assessing without measuring; do not show Measuring…
+  // just because a folder was listed. Load still runs on-demand assess_one on the server.
+  const assessing = !PORTABLE_CLI_UI && model.servingState._tag === "Assessing"
+  return quantView({ key: model.modelId, name: quantNameOf(model), repository: repositoryOf(model), sizeBytes, downloadBytes: sizeBytes, customContext }, assessmentOf(model), memory, assessing)
 }
 
 const directoryOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "")
+const basenameOf = (path: string) => path.split(/[\\/]/).filter(part => part.length > 0).at(-1) ?? path
+
+const primaryPathOf = (model: LocalModel): string | null => {
+  const state = model.acquisitionState
+  return "installation" in state && state.installation._tag === "Resolved" ? state.installation.primaryPath : null
+}
 
 const locationOf = (model: LocalModel): string | null => {
-  const state = model.acquisitionState
-  return "installation" in state && state.installation._tag === "Resolved" ? directoryOf(state.installation.primaryPath) : null
+  const path = primaryPathOf(model)
+  return path ? directoryOf(path) : null
+}
+
+const fileNameOf = (model: LocalModel): string | null => {
+  if (Option.isSome(model.primaryFileName) && model.primaryFileName.value.length > 0) {
+    return model.primaryFileName.value
+  }
+  const path = primaryPathOf(model)
+  if (path) {
+    const base = basenameOf(path)
+    if (/\.gguf$/i.test(base)) return base
+  }
+  if (Option.isSome(model.explore)) {
+    const quant = basenameOf(model.explore.value.quant.path)
+    if (quant.length > 0) return quant
+  }
+  if (model.modelId.startsWith("hf:")) {
+    const last = model.modelId.split("/").at(-1)
+    if (last && /\.gguf$/i.test(last)) return last
+  }
+  return null
+}
+
+const localDrafterChoosable = (model: LocalModel): boolean => {
+  if (!PORTABLE_CLI_UI) return true
+  if (Option.exists(model.drafter, drafter => drafter.availability._tag === "Present")) return true
+  return Option.exists(
+    model.recommendedDrafter,
+    candidate => candidate.onThisComputer
+      || candidate.reference._tag === "Embedded"
+      || candidate.reference._tag === "Local",
+  )
 }
 
 const drafterOf = (model: LocalModel): OwnedModel["drafter"] => {
@@ -243,10 +284,37 @@ export const ownedModel = (
     quant,
     contextLimit: assessment?._tag === "Fits" || assessment?._tag === "DoesNotFit" ? assessment.profile.contextLength : null,
     location: locationOf(model),
+    fileName: fileNameOf(model),
     found: Option.exists(model.origin, origin => origin._tag === "Found"),
-    drafter: drafterOf(model),
-    drafterChoosable: true,
-    searchText: `${model.presentation.displayName} ${quant.repository ?? ""} ${quant.name}`,
+    drafter: PORTABLE_CLI_UI && !localDrafterChoosable(model) && Option.isNone(model.drafter)
+      ? null
+      : drafterOf(model),
+    drafterChoosable: localDrafterChoosable(model),
+    // Always offer the mmproj toggle in Details; None is a no-op when no projector file exists.
+    projectorAvailable: true,
+    loadProjector: model.projectorChoice._tag !== "None",
+    projectorFileName: (() => {
+      if (model.projectorChoice._tag === "None") return null
+      if (model.projectorChoice._tag === "Path") {
+        const parts = model.projectorChoice.path.replace(/\\/g, "/").split("/")
+        return parts.at(-1) || model.projectorChoice.path
+      }
+      const path = Option.getOrNull(model.projectorPath)
+      if (!path) return null
+      const parts = path.replace(/\\/g, "/").split("/")
+      return parts.at(-1) || path
+    })(),
+    useChatTemplate: model.chatTemplateChoice._tag !== "Off",
+    chatTemplateLabel: model.chatTemplateChoice._tag === "Path"
+      ? (() => {
+          const parts = model.chatTemplateChoice.path.replace(/\\/g, "/").split("/")
+          return parts.at(-1) || model.chatTemplateChoice.path
+        })()
+      : model.chatTemplateChoice._tag === "Model" ? "Model default" : null,
+    reasoningConfigurable: model.servingState._tag === "Assessed"
+      && model.servingState.capabilities.reasoning.supported,
+    thinkingEnabled: model.reasoningDefault._tag !== "Off",
+    searchText: `${model.presentation.displayName} ${quant.repository ?? ""} ${quant.name} ${fileNameOf(model) ?? ""}`,
     unsupported: unsupportedOf(assessment),
     assessmentFailure: model.servingState._tag === "Failed" ? (model.servingState.failure.message || "Couldn’t check how this model runs") : null,
     failure: failureOf(model, commandStatus),

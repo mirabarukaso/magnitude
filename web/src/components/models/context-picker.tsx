@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogTitle } from "../ui/dialog"
 import { methodName, placementTiers } from "./data"
 import { Badge, PlacementBar, formatSpeed } from "./parts"
 import type { PlacementTier, QuantView } from "./view"
+import { PORTABLE_CLI_UI } from "../../portable-strip"
 
 export type { ContextChoice }
 
@@ -191,6 +192,7 @@ function RungRow({
           <span className="font-medium tabular-nums">{formatContext(rung.tokens)}</span>
           {rung.isNative && <span className="text-[11px] text-slate-400">Native</span>}
           {isAutoPick && <Badge>Auto pick</Badge>}
+          {PORTABLE_CLI_UI && !rung.fits && <Badge>May not fit</Badge>}
           {flippedResident && (
             <span className="inline-flex items-center rounded bg-green-200/40 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-green-700 dark:bg-green-800/35 dark:text-green-300">
               Fits in memory
@@ -254,7 +256,7 @@ export function ContextPicker({
 }) {
   const autoPreview =
     view.autoRung === null ? null : view.rungs.find((r) => r.tokens === view.autoRung) ?? null
-  const fittingRungs = view.rungs.filter((r) => r.fits)
+  const selectableRungs = PORTABLE_CLI_UI ? view.rungs : view.rungs.filter((r) => r.fits)
   const unfittingRungs = view.rungs.filter((r) => !r.fits)
 
   const unfittingRange =
@@ -266,7 +268,7 @@ export function ContextPicker({
 
   return (
     <div>
-      {fittingRungs.length === 0 ? (
+      {selectableRungs.length === 0 && !PORTABLE_CLI_UI ? (
         <p className="rounded-lg border border-slate-200 px-3 py-2.5 text-xs text-slate-500 dark:border-slate-750 dark:text-slate-400">
           No context size fits on this computer.
         </p>
@@ -279,7 +281,7 @@ export function ContextPicker({
             compact && "max-h-[340px] overflow-y-auto",
           )}
         >
-          {autoPreview !== null && (
+          {(autoPreview !== null || (PORTABLE_CLI_UI && view.autoRung === null && view.rungs.length > 0)) && (
             <button
               type="button"
               role="radio"
@@ -297,22 +299,24 @@ export function ContextPicker({
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5 font-medium">
                   <span>Automatic</span>
-                  <span className="font-normal tabular-nums text-slate-500">
-                    {formatContext(autoPreview.tokens)}
-                  </span>
+                  {autoPreview !== null && (
+                    <span className="font-normal tabular-nums text-slate-500">
+                      {formatContext(autoPreview.tokens)}
+                    </span>
+                  )}
                   <Badge tone="blue">Recommended</Badge>
                 </span>
                 <span className="mt-0.5 block truncate text-xs text-slate-500">
-                  {placementSummary(autoPreview)}
+                  {autoPreview !== null ? placementSummary(autoPreview) : "Use the largest context that fits"}
                 </span>
               </span>
               <span className="shrink-0 text-right text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                {autoPreview.speed !== null ? `~${formatSpeed(autoPreview.speed)}` : "—"}
+                {autoPreview?.speed != null ? `~${formatSpeed(autoPreview.speed)}` : "—"}
               </span>
             </button>
           )}
 
-          {fittingRungs.map((rung) => (
+          {selectableRungs.map((rung) => (
             <RungRow
               key={rung.tokens}
               rung={rung}
@@ -327,7 +331,9 @@ export function ContextPicker({
 
       {unfittingRange !== null && (
         <p className="mt-2.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
-          {unfittingRange} need more memory on this computer.
+          {PORTABLE_CLI_UI
+            ? `${unfittingRange} may need more memory on this computer.`
+            : `${unfittingRange} need more memory on this computer.`}
         </p>
       )}
     </div>
@@ -487,7 +493,10 @@ export function ContextDialog({
     selection._tag === current._tag &&
     (selection._tag === "Auto" ||
       (current._tag === "Fixed" && selection.tokens === current.tokens))
-  const canConfirm = selection._tag === "Auto" || (previewRung?.fits ?? false)
+  const canConfirm =
+    selection._tag === "Auto"
+    || (previewRung?.fits ?? false)
+    || (PORTABLE_CLI_UI && previewRung != null)
 
   const previewQuant: QuantView | null = previewRung
     ? {

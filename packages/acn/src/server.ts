@@ -91,7 +91,8 @@ import { CustomEndpointsLive } from "./custom-endpoints"
 import { CustomEndpointReconcilerLive } from "./custom-endpoint-reconciler"
 import { CustomModelsLive } from "./custom-models"
 import { CustomModelReconcilerLive } from "./custom-model-reconciler"
-import { HuggingFaceAccountLive, HuggingFaceOAuthConfigLive } from "./hugging-face-account"
+import { HuggingFaceAccountDisabled, HuggingFaceAccountLive, HuggingFaceOAuthConfigLive } from "./hugging-face-account"
+import { isPortableRuntime } from "./portable"
 import { CustomModelCommandsLive } from "./custom-model-commands"
 import { ModelLocationsLive } from "./model-locations"
 import { ACN_VERSION } from "./version"
@@ -120,6 +121,7 @@ import {
   makeCodexGateway,
   makeHermesGateway,
   codexWebSocketTarget,
+  proxyLlamaPropsRequest,
   proxyLocalAnthropicInferenceRequest,
   proxyOpenAiInferenceRequest,
 } from "./inference-gateway"
@@ -318,7 +320,9 @@ const AcnServicesLayer = (dataDir: string) => {
   const withSubscriptions = Layer.provideMerge(AcnSubscriptionsLive, storageLayer)
   const withChanges = Layer.provideMerge(AcnChangesLive, withSubscriptions)
   const withHuggingFace = Layer.provideMerge(
-    HuggingFaceAccountLive.pipe(Layer.provide(HuggingFaceOAuthConfigLive)),
+    isPortableRuntime(process.env)
+      ? HuggingFaceAccountDisabled
+      : HuggingFaceAccountLive.pipe(Layer.provide(HuggingFaceOAuthConfigLive)),
     withChanges,
   )
   const localServices = addLocalInferenceServices(withHuggingFace, dataDir)
@@ -670,22 +674,23 @@ const makeInferenceProxy = (
   })
 }
 
-const ROOT_BODY = [
+const rootBody = (anthropicApi: boolean) => [
   "Magnitude local service.",
   "",
   "OpenAI-compatible API:     /inference/v1",
-  "Anthropic-compatible API:  /inference/anthropic",
+  ...(anthropicApi ? ["Anthropic-compatible API:  /inference/anthropic"] : []),
   "Available models:          /inference/v1/models",
+  "llama.cpp-compatible props: /props  (also /inference/props)",
   "",
   "Documentation: https://docs.magnitude.dev/integrations/other-agents",
   "",
 ].join("\n")
 
-const REMOTE_WEB_APP_FORBIDDEN_BODY = [
+const remoteWebAppForbiddenBody = (anthropicApi: boolean) => [
   "Magnitude inference service.",
   "",
   "OpenAI-compatible API:     /inference/v1",
-  "Anthropic-compatible API:  /inference/anthropic",
+  ...(anthropicApi ? ["Anthropic-compatible API:  /inference/anthropic"] : []),
   "",
   "The Magnitude web interface is disabled for remote devices.",
   "Enable Remote web interface in Settings → Network (or set network.remoteApp: true in config.json), or use an SSH tunnel.",
@@ -722,13 +727,13 @@ export const installAcnHealthRoutes = (
     if (!isLocalCaller(request, network) && !remote.allowRemoteApp) {
       const pathname = new URL(request.url, "http://localhost").pathname
       if (isServicePath(pathname)) return HttpServerResponse.text("Not found", { status: 404 })
-      return HttpServerResponse.text(REMOTE_WEB_APP_FORBIDDEN_BODY, { status: 403 })
+      return HttpServerResponse.text(remoteWebAppForbiddenBody(network.anthropicApi), { status: 403 })
     }
     return yield* serveWebApp(webApp, fs)
   })
   yield* router.add("GET", "/", webAppRoute)
   yield* router.add("GET", "/*", webAppRoute)
-  yield* router.add("GET", "/inference", Effect.succeed(HttpServerResponse.text(ROOT_BODY)))
+  yield* router.add("GET", "/inference", Effect.succeed(HttpServerResponse.text(rootBody(network.anthropicApi))))
   yield* installRemoteAccessRoutes(router, remote)
   yield* router.add("GET", "/health", Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
@@ -777,6 +782,42 @@ export const installAcnPublicRoutes = (
       ? yield* lifecycle.dispatchRpc("Remote")
       : HttpServerResponse.empty({ status: 409 })
   }))
+  const llamaProps = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    if (request.method === "OPTIONS") return yield* OptionsRouteHandler(request)
+    const source = request.source
+    if (!(source instanceof Request)) {
+      return HttpServerResponse.text("Unsupported request transport", { status: 500 })
+    }
+    if (!isLocalCaller(request, network) && !authorizesRemoteInference({
+      authorization: request.headers.authorization,
+      "x-api-key": request.headers["x-api-key"],
+    }, network)) {
+      return HttpServerResponse.unsafeJson({ error: {
+        message: "A Magnitude API key is required from other devices. Copy it from Settings → Network access and send it as a Bearer token.",
+        type: "authentication_error",
+      } }, { status: 401, headers: { "www-authenticate": "Bearer realm=\"magnitude\"" } })
+    }
+    if ((yield* lifecycle.state)._tag === "Stopping") {
+      return yield* inferenceServiceUnavailableResponse("openai")
+    }
+    const response = yield* Effect.tryPromise({
+      try: (signal) => proxyLlamaPropsRequest(source, icn, fetchTarget, signal),
+      catch: (cause) => new InferenceProxyFailed({ cause }),
+    }).pipe(Effect.either)
+    if (response._tag === "Right") return HttpServerResponse.fromWeb(response.right)
+    yield* Effect.logError("llama props proxy failed", response.left)
+    return yield* HttpServerResponse.json({
+      error: {
+        message: "Local inference gateway unavailable",
+        type: "server_error",
+        param: null,
+        code: "gateway_unavailable",
+      },
+    }, { status: 502 }).pipe(Effect.orDie)
+  })
+  yield* router.add("GET", "/props", llamaProps)
+  yield* router.add("GET", "/inference/props", llamaProps)
   yield* router.prefixed("/inference/v1/proxies/codex").add(
     "*", "/*", makeInferenceProxy(icn, "codex", network, fetchTarget, usage, activity, lifecycle),
   )
@@ -786,12 +827,14 @@ export const installAcnPublicRoutes = (
   yield* router.prefixed("/inference/v1").add(
     "*", "/*", makeInferenceProxy(icn, "openai", network, fetchTarget, undefined, activity, lifecycle),
   )
-  yield* router.prefixed("/inference/anthropic/proxies/claude-code").add(
-    "*", "/*", makeInferenceProxy(icn, "claude-code", network, fetchTarget, undefined, activity, lifecycle),
-  )
-  yield* router.prefixed("/inference/anthropic").add(
-    "*", "/*", makeInferenceProxy(icn, "anthropic", network, fetchTarget, undefined, activity, lifecycle),
-  )
+  if (network.anthropicApi) {
+    yield* router.prefixed("/inference/anthropic/proxies/claude-code").add(
+      "*", "/*", makeInferenceProxy(icn, "claude-code", network, fetchTarget, undefined, activity, lifecycle),
+    )
+    yield* router.prefixed("/inference/anthropic").add(
+      "*", "/*", makeInferenceProxy(icn, "anthropic", network, fetchTarget, undefined, activity, lifecycle),
+    )
+  }
 })
 
 /** All interfaces, IPv6 as well as IPv4, unless the host can't listen on IPv6 (a kernel booted without it). */

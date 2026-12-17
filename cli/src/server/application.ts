@@ -2,7 +2,7 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { BunContext } from "@effect/platform-bun"
 import { Effect, Option } from "effect"
-import { applicationStateDirectory, makeDesktopApplicationHost, resolveInstalledApplicationRuntime } from "@magnitudedev/daemon-management/desktop-native"
+import { applicationStateDirectory, makeDesktopApplicationHost, resolveInstalledApplicationRuntime, resolveMagnitudeStateOverride } from "@magnitudedev/daemon-management/desktop-native"
 import { bundledWindowsNative } from "@magnitudedev/daemon-management/bun"
 import { isDevelopmentBuild } from "../runtime/environment"
 
@@ -29,7 +29,7 @@ export const updateApplication = (
   if (Option.isSome(owner)) return { owner: owner.value.owner._tag, state: yield* host.updateDesktopApplication(action, targetVersion) }
   const { runLocalUpdateMaintenance } = yield* Effect.promise(() => import("./update-maintenance"))
   const stateDirectory = yield* applicationStateDirectory({ platform: process.platform, dataDirectory: host.desktopDataDirectory,
-    override: Option.fromNullable(process.env.MAGNITUDE_DESKTOP_STATE_DIR) })
+    override: resolveMagnitudeStateOverride(process.env) })
   return { owner: "None" as const, state: yield* runLocalUpdateMaintenance({ action, targetVersion, stateDirectory,
     dataDirectory: host.desktopDataDirectory, isolated: host.desktopIsolatedProfile }) }
 })

@@ -4,18 +4,20 @@ import { hostById } from "../../src/targets"
 import { canExecuteHost, parseHostBuildArgs } from "./host"
 
 describe("parseHostBuildArgs", () => {
-  it("parses positional arguments and defaults skipDesktopLifecycle to false", () => {
+  it("parses positional arguments and defaults skip flags to false", () => {
     expect(parseHostBuildArgs(["darwin-x64", "catalog-inputs", "release/darwin-x64"])).toEqual({
       hostId: "darwin-x64",
       catalogRoot: resolve("catalog-inputs"),
       outputRoot: resolve("release/darwin-x64"),
       skipDesktopLifecycle: false,
+      skipDesktop: false,
     })
     expect(parseHostBuildArgs(["windows-arm64-msvc", "catalog-inputs", "release/windows-arm64-msvc"])).toEqual({
       hostId: "windows-arm64-msvc",
       catalogRoot: resolve("catalog-inputs"),
       outputRoot: resolve("release/windows-arm64-msvc"),
       skipDesktopLifecycle: false,
+      skipDesktop: false,
     })
   })
 
@@ -25,12 +27,31 @@ describe("parseHostBuildArgs", () => {
       catalogRoot: resolve("catalog-inputs"),
       outputRoot: resolve("release/darwin-x64"),
       skipDesktopLifecycle: true,
+      skipDesktop: false,
     })
     expect(parseHostBuildArgs(["--skip-desktop-lifecycle", "darwin-arm64"])).toEqual({
       hostId: "darwin-arm64",
       catalogRoot: resolve("inference/target/catalog-inputs"),
       outputRoot: resolve("release/darwin-arm64"),
       skipDesktopLifecycle: true,
+      skipDesktop: false,
+    })
+  })
+
+  it("supports --skip-desktop for CLI-only Windows builds", () => {
+    expect(parseHostBuildArgs(["windows-x64-msvc", "catalog-inputs", "release/windows-x64-msvc", "--skip-desktop"])).toEqual({
+      hostId: "windows-x64-msvc",
+      catalogRoot: resolve("catalog-inputs"),
+      outputRoot: resolve("release/windows-x64-msvc"),
+      skipDesktopLifecycle: false,
+      skipDesktop: true,
+    })
+    expect(parseHostBuildArgs(["--skip-desktop", "--skip-desktop-lifecycle", "windows-arm64-msvc"])).toEqual({
+      hostId: "windows-arm64-msvc",
+      catalogRoot: resolve("inference/target/catalog-inputs"),
+      outputRoot: resolve("release/windows-arm64-msvc"),
+      skipDesktopLifecycle: true,
+      skipDesktop: true,
     })
   })
 

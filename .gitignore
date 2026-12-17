@@ -10,6 +10,8 @@ dist
 !.env.example
 .DS_Store
 release-artifacts
+# Host/portable staging trees (scripts/build-portable-cli-windows.ps1)
+/release/
 /jobs
 packages/agent/tmp
 *.tsbuildinfo

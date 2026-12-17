@@ -111,8 +111,16 @@ const assessed = (modelId: string, source: "Explore" | "Discovered"): LocalModel
     drafterWithheld: false,
     drafterChoice: { _tag: "Auto" },
     contextChoice: { _tag: "Auto" },
+    projectorChoice: { _tag: "Auto" },
+    chatTemplateChoice: { _tag: "Model" },
+    reasoningDefault: { _tag: "Model" },
+    thinkingBudgetTokens: Option.none(),
     recommendedDrafter: Option.none(),
-    missingProjectorBytes: Option.none(),
+    primaryFileName: Option.none(),
+      hasProjector: false,
+    projectorPath: Option.none(),
+    chatTemplatePath: Option.none(),
+      missingProjectorBytes: Option.none(),
     acquisitionState: source === "Explore"
       ? { _tag: "Installed", installation, residencyState: { _tag: "Unloaded" } }
       : { _tag: "External", installation, residencyState: { _tag: "Unloaded" } },

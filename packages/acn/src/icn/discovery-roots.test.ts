@@ -7,6 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  automaticLocationCandidates,
+  externalModelDiscoveryDisabled,
   huggingFaceCacheCandidates,
   llamaCppCandidates,
   lmStudioCandidates,
@@ -118,7 +120,7 @@ describe("automatic location resolution", () => {
   const roots: string[] = []
   afterEach(() => { roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })) })
 
-  it("reports every candidate with its state and reads LM Studio's own settings", async () => {
+  it.skipIf(process.platform === "win32")("reports every candidate with its state and reads LM Studio's own settings", async () => {
     const home = mkdtempSync(join(tmpdir(), "magnitude-discovery-roots-"))
     roots.push(home)
     const relocated = join(home, "lm-models")
@@ -147,7 +149,7 @@ describe("automatic location resolution", () => {
     ])
   })
 
-  it("lists a candidate that links to another candidate once", async () => {
+  it.skipIf(process.platform === "win32")("lists a candidate that links to another candidate once", async () => {
     const home = mkdtempSync(join(tmpdir(), "magnitude-discovery-roots-"))
     roots.push(home)
     mkdirSync(join(home, ".ollama", "models"), { recursive: true })
@@ -219,5 +221,15 @@ describe("unreadable locations", () => {
     expect(await state("/srv/open")).toBe("Found")
     expect(await state("/srv/locked")).toBe("Unreadable")
     expect(await state("/srv/none")).toBe("NotFound")
+  })
+})
+
+describe("portable external discovery", () => {
+  it("disables automatic HF / LM Studio / llama.cpp / Ollama scans", () => {
+    expect(externalModelDiscoveryDisabled(linux({ MAGNITUDE_HOME: "/portable" }))).toBe(true)
+    expect(externalModelDiscoveryDisabled(linux({ MAGNITUDE_PORTABLE: "1" }))).toBe(true)
+    expect(externalModelDiscoveryDisabled(linux({ MAGNITUDE_DISABLE_EXTERNAL_MODEL_DISCOVERY: "1" }))).toBe(true)
+    expect(externalModelDiscoveryDisabled(linux())).toBe(false)
+    expect(automaticLocationCandidates(linux({ MAGNITUDE_HOME: "/portable" }), noLmStudioSettings)).toEqual([])
   })
 })

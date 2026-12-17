@@ -46,7 +46,7 @@ const NOT_BUILT = [
 ].join("\n")
 
 /** The service's own routes; an unmatched path under them is never an app page. */
-const SERVICE_PATHS = ["/inference", "/rpc", "/health", "/auth"]
+const SERVICE_PATHS = ["/inference", "/rpc", "/health", "/auth", "/props"]
 
 export const isServicePath = (pathname: string): boolean =>
   SERVICE_PATHS.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))

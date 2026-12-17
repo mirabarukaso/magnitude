@@ -16,8 +16,10 @@ import { Badge, cardClass, fitLabel } from "./parts"
 import { ownedModel, transferLabel, unrunnableFile } from "./data"
 import { ExploreKickoutCard, Hidden, Unrunnable, YourModels, type OwnedModel, type UnrunnableFile } from "./your-models"
 import { HuggingFaceLogo } from "../model-logo"
+import { PORTABLE_CLI_UI, PORTABLE_STRIP_EXPLORE } from "../../portable-strip"
 import { DrafterDialog } from "./drafter-picker"
 import { LiveContextDialog } from "./context-picker"
+import { FilePathPicker, chatTemplateFilter, mmprojFilter } from "./file-path-picker"
 
 const residencyOf = (model: LocalModel) => "residencyState" in model.acquisitionState ? model.acquisitionState.residencyState : undefined
 
@@ -91,6 +93,12 @@ export function modelRowAction(
   }
   if (state._tag === "Unavailable") return <Status tone="failed" title={state.failure.message}>Files unavailable</Status>
   if (view.assessmentFailure !== null) {
+    if (PORTABLE_CLI_UI) {
+      return <span className="flex items-center gap-2">
+        <Status tone="warning" title={view.assessmentFailure}>Assessment failed</Status>
+        {loadPending ? <Status busy>Loading…</Status> : load}
+      </span>
+    }
     return <Status tone="failed">
       Assessment failed
       <ActionTooltip
@@ -99,14 +107,31 @@ export function modelRowAction(
       />
     </Status>
   }
-  if (!view.quant.fits) return <Status busy={view.quant.measuring}>{fitLabel(view.quant)}</Status>
+  if (!view.quant.fits) {
+    if (PORTABLE_CLI_UI) {
+      return <span className="flex items-center gap-2">
+        <Status tone="warning" busy={view.quant.measuring} title={fitLabel(view.quant)}>{fitLabel(view.quant)}</Status>
+        {loadPending ? <Status busy>Loading…</Status> : load}
+      </span>
+    }
+    return <Status busy={view.quant.measuring}>{fitLabel(view.quant)}</Status>
+  }
   if (loadPending) return <Status busy>Loading…</Status>
   if (residency?._tag === "Failed" || view.failure !== null) {
     const label = view.failure?.label ?? (residency?._tag === "Failed" ? modelFailureLabel(residency.failure) : "Couldn’t load")
     return <span className="flex items-center gap-2"><Status tone={view.failure?.severity === "info" ? "muted" : "failed"} title={view.failure?.summary}>{label}</Status>{view.quant.measuring ? <Status busy>{fitLabel(view.quant)}</Status> : load}</span>
   }
   // Standing hardware measurements block engine loads with 409 prices_pending; keep Load out of reach until settled.
-  if (view.quant.measuring) return <Status busy>{fitLabel(view.quant)}</Status>
+  // Portable: Load still runs on-demand assess; show busy note but keep the button.
+  if (view.quant.measuring) {
+    if (PORTABLE_CLI_UI) {
+      return <span className="flex items-center gap-2">
+        <Status busy>{fitLabel(view.quant)}</Status>
+        {loadPending ? <Status busy>Loading…</Status> : load}
+      </span>
+    }
+    return <Status busy>{fitLabel(view.quant)}</Status>
+  }
   return load
 }
 
@@ -146,6 +171,8 @@ export function ModelsScreen({ onExplore, onOpenFolders, empty }: {
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set())
   const [picking, setPicking] = useState<OwnedModel | null>(null)
   const [pickingContext, setPickingContext] = useState<OwnedModel | null>(null)
+  const [pickingProjector, setPickingProjector] = useState<OwnedModel | null>(null)
+  const [pickingTemplate, setPickingTemplate] = useState<OwnedModel | null>(null)
   const navigate = useNavigate()
   const setChatSettingsTarget = useAtomSet(chatSettingsTarget)
   // The models chat can use, the same list Settings → Chat offers, by local model id: only these get a settings shortcut.
@@ -184,22 +211,32 @@ export function ModelsScreen({ onExplore, onOpenFolders, empty }: {
   }
   const choosing = picking === null ? undefined : byId.get(picking.modelId)
   const choosingContext = pickingContext === null ? undefined : byId.get(pickingContext.modelId)
+  const choosingProjector = pickingProjector === null ? undefined : byId.get(pickingProjector.modelId)
+  const choosingTemplate = pickingTemplate === null ? undefined : byId.get(pickingTemplate.modelId)
   const defaultEmpty = (
     <div className={cn(cardClass, "flex flex-col items-center gap-3 px-6 py-12 text-center")}>
       <span className="flex size-10 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800">
-        <HuggingFaceLogo className="size-6" />
+        {PORTABLE_STRIP_EXPLORE
+          ? <FolderOpenIcon className="size-6 text-slate-500" />
+          : <HuggingFaceLogo className="size-6" />}
       </span>
       <div className="space-y-1">
         <p className="text-sm font-medium text-slate-900 dark:text-slate-100">No models on this computer yet</p>
-        <p className="text-xs text-slate-500">Download a Magnitude Pick, search Hugging Face, or point to an existing GGUF folder</p>
+        <p className="text-xs text-slate-500">
+          {PORTABLE_STRIP_EXPLORE
+            ? "Point Magnitude at a local GGUF folder to get started"
+            : "Download a Magnitude Pick, search Hugging Face, or point to an existing GGUF folder"}
+        </p>
       </div>
       <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-        <Button size="sm" onClick={() => onExplore({ query: "", first: null })}>
-          Explore models
-          <ArrowRightIcon aria-hidden="true" />
-        </Button>
+        {!PORTABLE_STRIP_EXPLORE && (
+          <Button size="sm" onClick={() => onExplore({ query: "", first: null })}>
+            Explore models
+            <ArrowRightIcon aria-hidden="true" />
+          </Button>
+        )}
         {onOpenFolders && (
-          <Button size="sm" variant="outline" onClick={onOpenFolders}>
+          <Button size="sm" variant={PORTABLE_STRIP_EXPLORE ? "default" : "outline"} onClick={onOpenFolders}>
             <FolderOpenIcon aria-hidden="true" />
             Model folders
           </Button>
@@ -217,12 +254,74 @@ export function ModelsScreen({ onExplore, onOpenFolders, empty }: {
         onQuickContext={(view, tokens) => {
           const model = byId.get(view.modelId)
           if (model) mutations.setContext(model.modelId, { _tag: "Fixed", tokens })
+        }}
+        onProjector={(view, load) => {
+          const model = byId.get(view.modelId)
+          if (!model) return
+          if (!load) {
+            mutations.setProjector(model.modelId, { _tag: "None" })
+            return
+          }
+          mutations.setProjector(
+            model.modelId,
+            model.projectorChoice._tag === "Path" ? model.projectorChoice : { _tag: "Auto" },
+          )
+        }}
+        onProjectorChange={setPickingProjector}
+        onChatTemplate={(view, use) => {
+          const model = byId.get(view.modelId)
+          if (!model) return
+          if (!use) {
+            mutations.setChatTemplate(model.modelId, { _tag: "Off" })
+            return
+          }
+          mutations.setChatTemplate(
+            model.modelId,
+            model.chatTemplateChoice._tag === "Path" ? model.chatTemplateChoice : { _tag: "Model" },
+          )
+        }}
+        onChatTemplateChange={setPickingTemplate}
+        onThinking={(view, enabled) => {
+          const model = byId.get(view.modelId)
+          if (model) {
+            mutations.setReasoningDefault(
+              model.modelId,
+              enabled ? { _tag: "Model" } : { _tag: "Off" },
+              model.thinkingBudgetTokens,
+            )
+          }
         }} />}
       empty={empty ?? defaultEmpty} hidden={hidden} unrunnable={models.value.unsupported.map(unrunnableFile)} onUnhide={unhide} />
-    {owned.length > 0 && <ExploreKickoutCard onExplore={() => onExplore({ query: "", first: null })} />}
+    {owned.length > 0 && !PORTABLE_STRIP_EXPLORE && <ExploreKickoutCard onExplore={() => onExplore({ query: "", first: null })} />}
     {picking && choosing && <DrafterDialog model={choosing} bits={picking.quant.bits} onClose={() => setPicking(null)}
       onChoose={choice => mutations.setDrafter(choosing.modelId, choice)} />}
     {pickingContext && choosingContext && <LiveContextDialog model={choosingContext} bits={pickingContext.quant.bits} memory={memory}
       onClose={() => setPickingContext(null)} onChoose={choice => mutations.setContext(choosingContext.modelId, choice)} />}
+    {pickingProjector && choosingProjector && <FilePathPicker
+      open
+      onOpenChange={open => { if (!open) setPickingProjector(null) }}
+      initialDirectory={Option.fromNullable(pickingProjector.location)}
+      initialPath={choosingProjector.projectorChoice._tag === "Path" ? choosingProjector.projectorChoice.path : Option.getOrNull(choosingProjector.projectorPath)}
+      title="Choose multimodal projector"
+      description="Pick an mmproj GGUF beside the model, or paste an absolute path."
+      filter={mmprojFilter}
+      onChoose={path => {
+        mutations.setProjector(choosingProjector.modelId, { _tag: "Path", path })
+        setPickingProjector(null)
+      }}
+    />}
+    {pickingTemplate && choosingTemplate && <FilePathPicker
+      open
+      onOpenChange={open => { if (!open) setPickingTemplate(null) }}
+      initialDirectory={Option.fromNullable(pickingTemplate.location)}
+      initialPath={choosingTemplate.chatTemplateChoice._tag === "Path" ? choosingTemplate.chatTemplateChoice.path : Option.getOrNull(choosingTemplate.chatTemplatePath)}
+      title="Choose chat template"
+      description="Pick a .jinja or .txt template beside the model, or paste an absolute path."
+      filter={chatTemplateFilter}
+      onChoose={path => {
+        mutations.setChatTemplate(choosingTemplate.modelId, { _tag: "Path", path })
+        setPickingTemplate(null)
+      }}
+    />}
   </div>
 }

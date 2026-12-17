@@ -30,7 +30,17 @@ const config = {
 
 describe('custom models configuration', () => {
   it('materializes an empty configuration', () => {
-    expect(EMPTY_CUSTOM_MODELS_CONFIG).toEqual({ locations: {}, paths: [], added: {}, hidden: [], drafters: {}, contexts: {} })
+    expect(EMPTY_CUSTOM_MODELS_CONFIG).toEqual({
+      locations: {},
+      paths: [],
+      added: {},
+      hidden: [],
+      drafters: {},
+      contexts: {},
+      projectors: {},
+      chatTemplates: {},
+      reasoning: {},
+    })
   })
 
   it('decodes the plain strings users write into choices and round-trips them', () => {
@@ -49,7 +59,15 @@ describe('custom models configuration', () => {
       { _tag: 'BuiltIn' },
     ])
     expect(decoded.contexts).toEqual({ [added]: 24576, [local]: 65536 })
-    expect(Schema.encodeSync(CustomModelsConfigSchema)(decoded)).toEqual(config)
+    expect(decoded.projectors).toEqual({})
+    expect(decoded.chatTemplates).toEqual({})
+    expect(decoded.reasoning).toEqual({})
+    expect(Schema.encodeSync(CustomModelsConfigSchema)(decoded)).toEqual({
+      ...config,
+      projectors: {},
+      chatTemplates: {},
+      reasoning: {},
+    })
   })
 
   it('drops each invalid entry on its own and keeps the rest', () => {
@@ -90,6 +108,9 @@ describe('custom models configuration', () => {
       contexts: {
         [added]: 24576,
       },
+      projectors: {},
+      chatTemplates: {},
+      reasoning: {},
     })
   })
 

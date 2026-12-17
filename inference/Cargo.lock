@@ -2762,6 +2762,7 @@ dependencies = [
  "http-body-util",
  "libc",
  "magnitude-artifacts",
+ "magnitude-chat",
  "magnitude-engine",
  "magnitude-executor",
  "magnitude-family-common",

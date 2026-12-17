@@ -46,6 +46,8 @@ pub struct HostArtifacts {
     templates: Arc<TemplateBundle>,
     /// The templates' header-only chat facts, established once.
     inspection: TemplateInspection,
+    /// When true, chat prepare refuses the request (per-model chat template Off).
+    chat_template_disabled: bool,
     media: Option<ImageProcessor>,
     input_adapter: Arc<dyn ModelInputAdapter + Send + Sync>,
 }
@@ -359,9 +361,36 @@ impl HostArtifacts {
             tokenizer,
             templates: Arc::new(templates),
             inspection,
+            chat_template_disabled: false,
             media,
             input_adapter,
         })
+    }
+
+    /// Disable chat templates for this host (per-model Off): prepare fails with the usual
+    /// unsupported-template path rather than inventing a second concatenation scheme.
+    pub fn with_chat_template_disabled(mut self) -> Self {
+        self.chat_template_disabled = true;
+        self
+    }
+
+    /// Replace the default chat template source with file contents, re-inspecting capabilities.
+    pub fn with_chat_template_source(mut self, source: String) -> Result<Self, ResolveError> {
+        let templates = self
+            .templates
+            .with_replaced_default_source(source)
+            .map_err(|detail| ResolveError::Unsupported(UnsupportedModel::chat_template(detail)))?;
+        let inspection = templates
+            .inspect_cached()
+            .map_err(|detail| ResolveError::Unsupported(UnsupportedModel::chat_template(detail)))?;
+        self.templates = Arc::new(templates);
+        self.inspection = inspection;
+        self.chat_template_disabled = false;
+        Ok(self)
+    }
+
+    pub fn chat_template_disabled(&self) -> bool {
+        self.chat_template_disabled
     }
 
     /// These artifacts for a load whose device encodes at most `cells` cells
