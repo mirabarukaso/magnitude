@@ -17,10 +17,29 @@ import {
   type SlotId,
 } from "@magnitudedev/acn-protocol"
 import { IcnClient, IcnInstances, IcnProcess } from "@magnitudedev/icn"
+import type { ModelInstanceFailure } from "@magnitudedev/icn-protocol/schemas"
 import { LocalModels } from "./local-models"
 import { ModelSlotController } from "./model-slot-controller"
 import { icnCommandFailure, type IcnCommandError } from "./icn-command-failure"
 import { CustomModelCommands } from "./custom-model-commands"
+import { isPortableRuntime } from "./portable"
+
+/** ICN / residency reported a GPU VRAM shortage (not host RAM or disk). */
+export const isGpuMemoryShortageFailure = (failure: LocalModelMutationFailed): boolean =>
+  failure.code === "memory_shortage" && /GPU memory|VRAM/i.test(failure.message)
+
+const mutationFromInstanceFailure = (failure: ModelInstanceFailure): LocalModelMutationFailed =>
+  new LocalModelMutationFailed({
+    code: failure.code,
+    message: failure.message,
+    retryable: failure.retryable,
+  })
+
+/** True when a load should try shedding Drafter once on GPU VRAM shortfall. */
+export const shouldShedDrafterForVram = (
+  portable: boolean,
+  drafterChoice: { readonly _tag: string } | undefined,
+): boolean => portable && drafterChoice !== undefined && drafterChoice._tag !== "None"
 
 /** Unified model lifecycle commands across all local and Explore models. */
 export interface ModelCommandsApi {
@@ -140,6 +159,29 @@ export const ModelCommandsLive: Layer.Layer<
     Stream.runHead,
   )
   /**
+   * After admission, wait until this model's newest instance is Ready or Failed. Used only for the
+   * portable Drafter/MTP shed path — normal Load still returns at Loading.
+   */
+  const readyOrFailed = (modelId: ModelId) => instances.changes.pipe(
+    Stream.map(({ instances: current }) => current.findLast((instance) => instance.modelId === modelId)),
+    Stream.filter((instance): instance is NonNullable<typeof instance> =>
+      instance !== undefined
+      && (instance.lifecycle._tag === "Ready" || instance.lifecycle._tag === "Failed")),
+    Stream.runHead,
+    Effect.flatMap((instance) => {
+      if (Option.isNone(instance)) {
+        return Effect.fail(new LocalModelMutationFailed({
+          code: "model_load_failed",
+          message: "The model load ended before Magnitude could observe Ready or Failed.",
+          retryable: true,
+        }))
+      }
+      const lifecycle = instance.value.lifecycle
+      if (lifecycle._tag === "Ready") return Effect.succeed({ _tag: "Ready" as const })
+      return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromInstanceFailure(lifecycle.failure) })
+    }),
+  )
+  /**
    * ICN's warm demand answers only once the Instance is Ready, which can take many minutes. ACN
    * issues that demand in its own lifetime rather than the caller's and acknowledges the load once
    * ICN admits it, or with the demand's own earlier outcome, so no caller holds a request open for
@@ -197,7 +239,42 @@ export const ModelCommandsLive: Layer.Layer<
     stopSlot: (slotId) => selectedLocalModel(slotId).pipe(Effect.flatMap(stopModel), Effect.as({})),
     loadModel: (modelId) => canonical(modelId).pipe(
       Effect.flatMap(runnable),
-      Effect.flatMap((id) => requestLoad(id).pipe(Effect.mapError((cause) => modelCommandFailure("load", cause)))),
+      Effect.flatMap((id) => Effect.gen(function* () {
+        const portable = isPortableRuntime()
+        const model = (yield* localModels.state).models.find((entry) => entry.modelId === id)
+        const shedEligible = shouldShedDrafterForVram(portable, model?.drafterChoice)
+
+        const first = yield* requestLoad(id).pipe(Effect.either)
+        // Warm Load normally returns at Loading. When portable + Drafter/MTP may need shedding,
+        // wait for Ready/Failed so a later VRAM refusal is visible to this path.
+        const shortage = first._tag === "Left"
+          ? modelCommandFailure("load", first.left)
+          : shedEligible
+            ? yield* readyOrFailed(id).pipe(Effect.flatMap((terminal) =>
+              terminal._tag === "Ready" ? Effect.succeed(null) : Effect.succeed(terminal.failure)))
+            : null
+        if (shortage === null) return {}
+        if (!shedEligible || !isGpuMemoryShortageFailure(shortage)) {
+          return yield* Effect.fail(shortage)
+        }
+        // Drop the failed MTP warm demand so the retry cannot reuse it after Drafter is cleared.
+        yield* cancelActiveWarmDemand((current) => current === id)
+        yield* custom.setModelDrafter(id, { _tag: "None" }).pipe(
+          Effect.mapError((cause) => cause instanceof LocalModelMutationFailed ? cause : shortage),
+        )
+        if (typeof process !== "undefined" && typeof process.stderr?.write === "function") {
+          process.stderr.write(`[portable] ${id}: not enough VRAM for Drafter/MTP — turned Drafter off and retrying Load\n`)
+        }
+        yield* requestLoad(id).pipe(Effect.mapError((cause) => modelCommandFailure("load", cause)))
+        const retry = yield* readyOrFailed(id)
+        if (retry._tag === "Failed") return yield* Effect.fail(retry.failure)
+        // Model is resident without speculative decoding; surface an info notice on the Load mutation.
+        return yield* Effect.fail(new LocalModelMutationFailed({
+          code: "drafter_shed_for_vram",
+          message: "Loaded without speculative decoding — not enough GPU memory (VRAM) for the drafter. Drafter was turned off.",
+          retryable: false,
+        }))
+      })),
     ),
     assessModel: (modelId) => canonical(modelId).pipe(
       Effect.flatMap(onThisComputer),
@@ -206,8 +283,6 @@ export const ModelCommandsLive: Layer.Layer<
         const http = yield* HttpClient.HttpClient
         const headers = icnProcess.clientOptions.headers ?? {}
         const url = `${icnProcess.clientOptions.baseUrl}/api/v1/model-assessments/assess`
-        // Serve console (ACN stderr). ICN's own [portable] lines are echoed when echoOutput is on.
-        console.error(`[portable] Measure RPC → POST ${url} modelId=${id}`)
         const prepared = yield* HttpClientRequest.post(url).pipe(
           HttpClientRequest.setHeaders(headers),
           HttpClientRequest.bodyJson({ modelId: id }),
@@ -218,9 +293,6 @@ export const ModelCommandsLive: Layer.Layer<
           })),
         )
         const response = yield* http.execute(prepared).pipe(
-          Effect.tapError((cause) => Effect.sync(() => {
-            console.error(`[portable] Measure RPC transport failed modelId=${id}: ${cause instanceof Error ? cause.message : String(cause)}`)
-          })),
           Effect.mapError((cause) => new LocalModelMutationFailed({
             code: "assessment_failed",
             message: cause instanceof Error ? cause.message : String(cause),
@@ -229,7 +301,6 @@ export const ModelCommandsLive: Layer.Layer<
         )
         if (response.status < 200 || response.status >= 300) {
           const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
-          console.error(`[portable] Measure RPC HTTP ${response.status} modelId=${id}${body ? `: ${body}` : ""}`)
           return yield* Effect.fail(new LocalModelMutationFailed({
             code: "assessment_failed",
             message: body.length > 0
@@ -238,7 +309,6 @@ export const ModelCommandsLive: Layer.Layer<
             retryable: response.status >= 500,
           }))
         }
-        console.error(`[portable] Measure RPC done modelId=${id} status=${response.status}`)
         return {}
       })),
     ),

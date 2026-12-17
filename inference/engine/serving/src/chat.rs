@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
@@ -42,6 +44,70 @@ use crate::{
     Serving, include_progress, media, or_shutdown, shutdown_triggered, unix_timestamp,
     until_shutdown, wire, with_request_id,
 };
+
+fn magnitude_console_enabled() -> bool {
+    matches!(
+        std::env::var("MAGNITUDE_PORTABLE")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+    ) || matches!(
+        std::env::var("MAGNITUDE_CONSOLE")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+    )
+}
+
+fn magnitude_console(message: impl AsRef<str>) {
+    if magnitude_console_enabled() {
+        eprintln!("[magnitude] {}", message.as_ref());
+    }
+}
+
+fn load_stage_label(stage: ModelLoadStage) -> &'static str {
+    match stage {
+        ModelLoadStage::Queued => "queued",
+        ModelLoadStage::Preparing => "preparing",
+        ModelLoadStage::Compiling => "compiling kernels",
+        ModelLoadStage::Optimizing => "optimizing kernels",
+        ModelLoadStage::Initializing => "initializing",
+        ModelLoadStage::LoadingWeights => "loading weights",
+        ModelLoadStage::Finalizing => "finalizing",
+    }
+}
+
+fn console_load_progress(model: &str, load: &ModelLoadProgress) {
+    if !magnitude_console_enabled() {
+        return;
+    }
+    let percent = (load.fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let detail = match &load.details {
+        Some(ModelLoadDetails::Weights {
+            completed_bytes,
+            total_bytes,
+        }) if *total_bytes > 0 => {
+            format!(
+                " ({:.1}/{:.1} GB)",
+                *completed_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                *total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+            )
+        }
+        Some(ModelLoadDetails::Compiling {
+            compiled_programs,
+            total_programs,
+        }) if *total_programs > 0 => {
+            format!(" ({compiled_programs}/{total_programs} programs)")
+        }
+        _ => String::new(),
+    };
+    magnitude_console(format!(
+        "load {model}: {} {percent}%{detail}",
+        load_stage_label(load.stage)
+    ));
+}
 
 fn deserialize_bool_or_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
@@ -1789,7 +1855,19 @@ pub async fn chat_completions(
             let progress_sender = sender.clone();
             let progress_id = id.clone();
             let progress_model = adapted.model.clone().unwrap_or_default();
+            let last_load_log = std::sync::Mutex::new((String::new(), Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now)));
             let progress: LoadProgress = std::sync::Arc::new(move |load| {
+                let bucket = (load.fraction.clamp(0.0, 1.0) * 20.0).floor() as u32;
+                let key = format!("{:?}:{bucket}", load.stage);
+                if let Ok(mut previous) = last_load_log.lock() {
+                    let due = previous.0 != key
+                        || previous.1.elapsed() >= Duration::from_millis(750);
+                    if due {
+                        previous.0 = key;
+                        previous.1 = Instant::now();
+                        console_load_progress(&progress_model, &load);
+                    }
+                }
                 let chunk = ChatCompletionChunk {
                     progress: Some(ChatCompletionProgress::model_loading(load)),
                     ..chunk(&progress_id, created, &progress_model)
@@ -1901,6 +1979,16 @@ async fn stream_chat(
 ) {
     let Frame { id, created, model } = frame;
     let mut pending = before.into_iter();
+    let mut last_prefill_log = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
+    let mut last_decode_log = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
+    let generated = AtomicU64::new(0);
+    if magnitude_console_enabled() {
+        magnitude_console(format!("chat {model}: start"));
+    }
     loop {
         let event = match pending.next() {
             Some(event) => Some(event),
@@ -1913,6 +2001,22 @@ async fn stream_chat(
         };
         let chunk = match event {
             Some(GenerationEvent::Progress(progress)) => {
+                if let Progress::Prefill {
+                    completed_tokens,
+                    total_tokens,
+                    cached_tokens,
+                } = progress
+                {
+                    let now = Instant::now();
+                    if now.duration_since(last_prefill_log) >= Duration::from_millis(750)
+                        || completed_tokens == total_tokens
+                    {
+                        last_prefill_log = now;
+                        magnitude_console(format!(
+                            "chat {model}: prefill {completed_tokens}/{total_tokens} tokens (cached {cached_tokens})"
+                        ));
+                    }
+                }
                 if !plan.include_progress {
                     continue;
                 }
@@ -1928,6 +2032,20 @@ async fn stream_chat(
                     .then_some(snapshot)
                     .flatten()
                     .map(|snapshot| timing_values(&snapshot));
+                if let Some(ref timings) = timings {
+                    let count = generated.fetch_add(1, Ordering::Relaxed) + 1;
+                    let now = Instant::now();
+                    if timings.predicted_n > 1
+                        && timings.predicted_per_second > 0.0
+                        && (now.duration_since(last_decode_log) >= Duration::from_secs(2) || count == 1)
+                    {
+                        last_decode_log = now;
+                        magnitude_console(format!(
+                            "chat {model}: decode {} tokens · {:.0} tok/s",
+                            timings.predicted_n, timings.predicted_per_second
+                        ));
+                    }
+                }
                 match output_delta(event) {
                     Ok(Some(delta)) => choice_chunk(&id, created, &model, delta, None, timings),
                     Ok(None) => continue,
@@ -1950,6 +2068,14 @@ async fn stream_chat(
                     "chat completion finished"
                 );
                 let timings = timing_values(&completion.snapshot());
+                magnitude_console(format!(
+                    "chat {model}: done in={} out={} · decode {:.0} tok/s · ttft {:.0} ms · {}",
+                    completion.usage.input_tokens,
+                    completion.usage.output_tokens,
+                    timings.predicted_per_second,
+                    timings.time_to_first_token_ms,
+                    reason,
+                ));
                 let terminal_timings = (!plan.include_usage).then(|| timings.clone());
                 if !emit_chunk(
                     &sender,

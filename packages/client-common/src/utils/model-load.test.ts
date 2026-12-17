@@ -66,7 +66,7 @@ describe("memory shortage and stop wording", () => {
     }
     expect(memoryShortageTitle(vram)).toBe("Not enough GPU memory right now")
     expect(describeMemoryShortage(vram)).toBe(
-      "This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Close other apps or services using the GPU, or choose a smaller model.",
+      "This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context. Closing other GPU apps may also help.",
     )
 
     const ram = {
@@ -90,7 +90,7 @@ describe("memory shortage and stop wording", () => {
       _tag: "MemoryShortage", code: "memory_shortage", message: "private bytes", retryable: true,
       shortage: { _tag: "Blocked", requiredBytes: 12_701_536_596, availableBytes: 10_595_991_552, domain: "gpu_memory" },
     })).toBe(
-      "Not enough GPU memory right now. This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Close other apps or services using the GPU, or choose a smaller model.",
+      "Not enough GPU memory right now. This model needs 12.8 GB of GPU memory (VRAM) and 10.6 GB is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context. Closing other GPU apps may also help.",
     )
     expect(describeModelLoadFailure({ code: "worker_exited", message: "the worker exited", retryable: true }))
       .toBe("The model’s engine stopped unexpectedly. Try again, or choose another model.")

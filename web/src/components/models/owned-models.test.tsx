@@ -80,6 +80,7 @@ describe("the user's models", () => {
     expect(pendingView.quant.fits).toBe(true)
     expect(pendingView.quant.measuring).toBe(false)
     expect(pendingView.needsMeasure).toBe(false)
+    expect(pendingView.firstLoadSetup).toBe(true)
     const rowHtml = renderToStaticMarkup(<YourModels
       models={[pendingView]}
       action={view => modelRowAction(view, pending, noopActions)}
@@ -87,6 +88,14 @@ describe("the user's models", () => {
     />)
     expect(rowHtml).toContain(">Load<")
     expect(rowHtml).not.toContain("Measuring…")
+    expect(rowHtml).toContain("After first load")
+    const details = renderToStaticMarkup(<YourModels
+      models={[pendingView]}
+      defaultOpen={pendingView.modelId}
+      action={view => modelRowAction(view, pending, noopActions)}
+      onExploreQuants={() => {}} onRemove={() => {}} onDrafter={() => {}}
+    />)
+    expect(details).toContain("first Load measures hardware and compiles kernels")
   })
 
   it("shows Measure instead of Load until the model is assessed (portable)", () => {
@@ -105,6 +114,7 @@ describe("the user's models", () => {
     expect(idle).toContain(">Measure<")
     expect(idle).toContain("Click Measure")
     expect(idle).not.toContain(">Load<")
+    expect(idle).not.toContain("Force load")
     const busy = renderToStaticMarkup(<>{modelRowAction(view, unassessed, {
       ...noopActions,
       assessPending: true,
@@ -112,6 +122,48 @@ describe("the user's models", () => {
     })}</>)
     expect(busy).toContain("Measuring…")
     expect(busy).not.toContain(">Load<")
+  })
+
+  it("offers Force load after Measure reports Doesn’t fit, and Measuring… while re-measure runs (portable)", () => {
+    const base = makeSetupModel(true)
+    const assessed = base.servingState._tag === "Assessed" && base.servingState.assessment._tag === "Fits"
+      ? base.servingState
+      : (() => { throw new Error("expected Fits fixture") })()
+    const doesNotFit: LocalModel = {
+      ...base,
+      servingState: {
+        ...assessed,
+        assessment: {
+          _tag: "DoesNotFit",
+          assessmentId: assessed.assessment.assessmentId,
+          environmentId: assessed.assessment.environmentId,
+          profile: assessed.assessment.profile,
+          shortfall: assessed.assessment.profile,
+          memoryDomains: [],
+          totalRequiredBytes: 0,
+          deficitBytes: 8_000_000_000,
+          limitingResource: "device",
+          tightFitContext: Option.none(),
+        },
+      },
+    }
+    const view = ownedModel(doesNotFit, "Device")
+    expect(view.needsMeasure).toBe(false)
+    expect(view.quant.fits).toBe(false)
+    const row = renderToStaticMarkup(<>{modelRowAction(view, doesNotFit, {
+      ...noopActions,
+      onAssess: () => {},
+    })}</>)
+    expect(row).toContain("Doesn’t fit")
+    expect(row).toContain("Force load")
+    expect(row).not.toContain(">Measure<")
+    const remasuring = renderToStaticMarkup(<>{modelRowAction(view, doesNotFit, {
+      ...noopActions,
+      assessPending: true,
+      onAssess: () => {},
+    })}</>)
+    expect(remeasuring).toContain("Measuring…")
+    expect(remeasuring).not.toContain("Force load")
   })
 
   it("returns to Measure after assessment is cleared (e.g. VRAM/RAM change rebuild)", () => {

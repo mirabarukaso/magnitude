@@ -17,7 +17,7 @@ import { MemoryFigures, type ActivePlacementSummary } from "./memory-breakdown"
 import { serviceIndicator } from "./service-indicator"
 
 const loadLabels: Record<ModelLoadStage, string> = {
-  queued: "Waiting for memory",
+  queued: "Waiting for hardware measurements",
   preparing: "Preparing model",
   compiling: "Compiling kernels",
   optimizing: "Optimizing model",
@@ -50,6 +50,7 @@ export function SettingsStatus({ observation }: { observation: ServiceObservatio
   const activity = residency?._tag === "Requested" ? "Preparing model"
     : residency?._tag === "Loading" ? loadLabels[residency.stage]
     : residency?._tag === "Stopping" ? "Stopping model" : null
+  // Queued / preparing have no meaningful percent — avoid a stuck "0%".
   const fraction = residency?._tag === "Loading" && isMeasuredModelLoadStage(residency.stage) ? residency.fraction : null
   const indicator = serviceIndicator({ ready, unavailable, modelActive: active !== undefined })
   const serviceLabel = ready ? "Magnitude service running" : unavailable ? "Magnitude service unavailable"

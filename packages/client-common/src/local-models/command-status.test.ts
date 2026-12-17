@@ -30,6 +30,13 @@ describe("model-specific command feedback", () => {
     const model = { ...base, modelId: first, acquisitionState: { ...base.acquisitionState, residencyState: { _tag: "Ready" as const, allocation: { contextWindowTokens: 4096, memoryDomains: [], promptGroupPlaces: { held: 1, capacity: 1 }, streaming: Option.none() }, device: { deviceId: LocalInferenceDeviceIdSchema.make("cuda:0"), backend: "cuda" as const } } } }
     expect(localModelCommandStatus(first, [[observation("load")], [observation("remove")]], Option.some(model)).failures).toEqual([failure("remove")])
   })
+  it("keeps a portable Drafter-shed info notice while the model is Ready", () => {
+    const base = makeSetupModel(true)
+    const model = { ...base, modelId: first, acquisitionState: { ...base.acquisitionState, residencyState: { _tag: "Ready" as const, allocation: { contextWindowTokens: 4096, memoryDomains: [], promptGroupPlaces: { held: 1, capacity: 1 }, streaming: Option.none() }, device: { deviceId: LocalInferenceDeviceIdSchema.make("cuda:0"), backend: "cuda" as const } } } }
+    const shed = observation("load")
+    shed.failure = Option.some(failure("load", "drafter_shed_for_vram"))
+    expect(localModelCommandStatus(first, [[shed]], Option.some(model)).failures).toEqual([failure("load", "drafter_shed_for_vram")])
+  })
   it("shows removal failure once while retaining a separate load rejection", () => {
     const base = makeSetupModel(true)
     if (base.acquisitionState._tag !== "Installed") throw new Error("Expected installed fixture")

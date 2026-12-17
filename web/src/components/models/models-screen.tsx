@@ -52,9 +52,24 @@ export function modelRowAction(
 ): ReactNode {
   const state = model.acquisitionState
   const stop = <Button size="sm" variant="outline" onClick={onStop}><StopIcon />Stop</Button>
-  const load = <Button size="sm" variant="outline" onClick={onLoad}><PlayIcon />Load</Button>
+  const forceLoad = PORTABLE_CLI_UI && !view.quant.fits && !view.needsMeasure
+  const load = <Button
+    size="sm"
+    variant="outline"
+    onClick={onLoad}
+    title={forceLoad
+      ? "Measure says this may not fit. Load anyway with the chosen context."
+      : view.firstLoadSetup
+        ? "First load measures hardware and compiles kernels once for this machine, then loads the model."
+        : undefined}
+  ><PlayIcon />{forceLoad ? "Force load" : "Load"}</Button>
   const measure = onAssess
-    ? <Button size="sm" variant="outline" onClick={onAssess}>Measure</Button>
+    ? <Button
+      size="sm"
+      variant="outline"
+      onClick={onAssess}
+      title="Checks whether this model fits. Hardware measurement and kernel compile run on the first Load."
+    >Measure</Button>
     : null
   const needsMeasure = PORTABLE_CLI_UI && model.servingState._tag !== "Assessed"
   if (state._tag === "Installing" || state._tag === "Updating") {
@@ -71,7 +86,15 @@ export function modelRowAction(
   const residency = residencyOf(model)
   switch (residency?._tag) {
     case "Requested": return <span className="flex items-center gap-2"><Status busy>Loading…</Status>{stop}</span>
-    case "Loading": return <span className="flex items-center gap-2"><Status busy>Loading {Math.round(residency.fraction * 100)}%</Status>{stop}</span>
+    case "Loading": {
+      // queued = standing-figure / admission wait (not weight progress) — never show "Loading 0%".
+      const label = residency.stage === "queued"
+        ? "Waiting for hardware…"
+        : residency.stage === "preparing" || residency.stage === "initializing" || residency.stage === "finalizing"
+          ? "Loading…"
+          : `Loading ${Math.round(residency.fraction * 100)}%`
+      return <span className="flex items-center gap-2"><Status busy title={residency.stage}>{label}</Status>{stop}</span>
+    }
     case "Ready": {
       const gpuCount = residency.devices?.length ?? residency.mesh?.gpuCount ?? 1
       return <span className="flex items-center gap-2">
@@ -113,11 +136,12 @@ export function modelRowAction(
       />
     </Status>
   }
+  // Portable: a Measure again from … replaces the row action while the request is in flight.
+  if (PORTABLE_CLI_UI && assessPending) {
+    return <Status busy title="Measuring this model — progress also prints in the serve console">Measuring…</Status>
+  }
   // Portable: unassessed models must Measure before Load (idle Assessing is not a fit verdict).
   if (needsMeasure) {
-    if (assessPending) {
-      return <Status busy title="Measuring this model — progress also prints in the serve console">Measuring…</Status>
-    }
     return <span className="flex items-center gap-2">
       <Status tone="warning" title="Run Measure before Load">Click Measure</Status>
       {measure}
@@ -125,7 +149,7 @@ export function modelRowAction(
   }
   if (!view.quant.fits) {
     if (PORTABLE_CLI_UI) {
-      // After Measure, DoesNotFit still allows Load; never keep a Measuring spinner here.
+      // After Measure, DoesNotFit still allows Force load; re-measure lives in the … menu.
       return <span className="flex items-center gap-2">
         <Status tone="warning" title={fitLabel(view.quant)}>{fitLabel(view.quant)}</Status>
         {loadPending ? <Status busy>Loading…</Status> : load}
@@ -260,6 +284,26 @@ export function ModelsScreen({ onExplore, onOpenFolders, empty }: {
   return <div>
     <OwnedModels list={owned.length === 0 ? null : <YourModels models={owned} action={action}
         onExploreQuants={view => onExplore(quantSearch(view))} onRemove={remove} onDrafter={setPicking}
+        onAssess={view => {
+          const model = byId.get(view.modelId)
+          if (model) mutations.assess(model.modelId)
+        }}
+        onDrafterEnabled={(view, enabled) => {
+          const model = byId.get(view.modelId)
+          if (!model) return
+          if (!enabled) {
+            mutations.setDrafter(model.modelId, { _tag: "None" })
+            return
+          }
+          // Prefer restoring a still-attached local/built-in drafter; otherwise Auto.
+          mutations.setDrafter(
+            model.modelId,
+            Option.match(model.drafter, {
+              onNone: () => ({ _tag: "Auto" as const }),
+              onSome: (drafter) => ({ _tag: "Reference" as const, reference: drafter.reference }),
+            }),
+          )
+        }}
         onChatSettings={view => { setChatSettingsTarget(view.modelId); navigate("settings") }}
         hasChatSettings={view => chatModels.has(view.modelId)}
         onContext={setPickingContext}

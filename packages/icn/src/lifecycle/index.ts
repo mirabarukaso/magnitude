@@ -521,13 +521,27 @@ const acquireIcn = (input: IcnLifecycleConfig) =>
       onNone: () => Effect.succeed(Option.none<LogFile>()),
       onSome: (file) => openLogFile(file, 10 * 1024 * 1024).pipe(Effect.map(Option.some)),
     });
-    // Echoed output reaches whatever collects this process's standard error, such as `docker logs`.
-    const echo = (text: string) => config.echoOutput
-      ? Effect.sync(() => { globalThis.process.stderr.write(text) })
-      : Effect.void;
-    const logged = (text: string) =>
-      Option.match(log, { onNone: () => Effect.void, onSome: (file) => file.append(text) }).pipe(Effect.zipRight(echo(text)));
-    const record = (note: string) => logged(`[${new Date().toISOString()}] ${note}\n`);
+    // Full ICN output always goes to the log file. Portable echo only surfaces concise
+    // `[magnitude]` / `[portable]` progress lines plus warnings and errors.
+    const echoLine = (line: string) => {
+      if (!config.echoOutput) return Effect.void
+      const trimmed = line.trimStart()
+      const useful = trimmed.startsWith("[magnitude]")
+        || trimmed.startsWith("[portable]")
+        || /\bERROR\b/.test(line)
+        || /\bWARN\b/.test(line)
+        || /\berror=/i.test(line)
+      return useful
+        ? Effect.sync(() => { globalThis.process.stderr.write(`${line}\n`) })
+        : Effect.void
+    }
+    const toLog = (text: string) =>
+      Option.match(log, { onNone: () => Effect.void, onSome: (file) => file.append(text) })
+    const record = (note: string) => toLog(`[${new Date().toISOString()}] ${note}\n`).pipe(
+      Effect.zipRight(config.echoOutput
+        ? Effect.sync(() => { globalThis.process.stderr.write(`[${new Date().toISOString()}] ${note}\n`) })
+        : Effect.void),
+    )
     yield* record(`magnitude-inference started (pid ${process.pid})`);
     const startupRecord = yield* Deferred.make<
       IcnStartupRecord,
@@ -541,7 +555,8 @@ const acquireIcn = (input: IcnLifecycleConfig) =>
       Stream.runForEach((line) =>
         Effect.gen(function* () {
           yield* appendBounded(output, `${line}\n`, config.outputLimitBytes);
-          yield* logged(`${line}\n`);
+          yield* toLog(`${line}\n`);
+          yield* echoLine(line);
           if (!line.startsWith("MAGNITUDE_ICN_READY ")) return;
           const encoded = line.slice("MAGNITUDE_ICN_READY ".length);
           const record = yield* Schema.decodeUnknown(
@@ -555,8 +570,12 @@ const acquireIcn = (input: IcnLifecycleConfig) =>
     );
     yield* process.stderr.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) =>
-        appendBounded(output, chunk, config.outputLimitBytes).pipe(Effect.zipRight(logged(chunk)))
+      Stream.splitLines,
+      Stream.runForEach((line) =>
+        appendBounded(output, `${line}\n`, config.outputLimitBytes).pipe(
+          Effect.zipRight(toLog(`${line}\n`)),
+          Effect.zipRight(echoLine(line)),
+        )
       ),
       Effect.option,
       Effect.asVoid,

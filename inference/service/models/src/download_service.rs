@@ -340,6 +340,12 @@ impl ManagedModelDownloads {
 
     /// Admits downloads interrupted by a restart, once the initial store scan completes.
     pub async fn resume_requested_downloads(&self) {
+        if crate::preview::huggingface_hub_disabled() {
+            for request in self.unresumed_requests() {
+                self.forget_unresumed_request(&request);
+            }
+            return;
+        }
         if self.unresumed_requests().is_empty() {
             return;
         }
@@ -379,6 +385,12 @@ impl ManagedModelDownloads {
         model_id: ModelId,
         part: Option<LocalModelPart>,
     ) -> Result<StartModelDownloadResponse, InventoryError> {
+        if crate::preview::huggingface_hub_disabled() {
+            return Err(InventoryError::InvalidRequest(
+                "Hugging Face Hub access is disabled in portable Magnitude builds. Use a local model directory."
+                    .to_owned(),
+            ));
+        }
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(InventoryError::NotReady(
                 "model downloads are shutting down".to_owned(),

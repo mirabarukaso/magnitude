@@ -32,7 +32,7 @@ export const describeMemoryShortage = (shortage: MemoryShortage): string => {
   const available = formatMemorySize(shortage.availableBytes)
   switch (shortage.domain) {
     case "gpu_memory":
-      return `This model needs ${required} of GPU memory (VRAM) and ${available} is available. Close other apps or services using the GPU, or choose a smaller model.`
+      return `This model needs ${required} of GPU memory (VRAM) and ${available} is available. Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context. Closing other GPU apps may also help.`
     case "system_memory":
       return `This model needs ${required} of system memory and ${available} is available. Quit apps you aren’t using, or choose a smaller model.`
     case "storage":
@@ -73,7 +73,7 @@ export const MODEL_STOPPED_FOR_MEMORY_MESSAGE =
 /** One word for a load stage, where space is short (the tray, the CLI). */
 export const formatModelLoadStage = (stage: ModelLoadStage): string => {
   switch (stage) {
-    case "queued": return "Waiting"
+    case "queued": return "Waiting for hardware"
     case "preparing": return "Preparing"
     case "compiling": return "Compiling"
     case "optimizing": return "Optimizing"
@@ -93,7 +93,8 @@ export const describeModelLoadStage = (
   hardware: Option.Option<LocalInferenceHardware>,
 ): string => {
   switch (stage) {
-    case "queued": return "Waiting for memory…"
+    // Queued is admission / standing-figure wait, not a memory shortage.
+    case "queued": return "Waiting for hardware measurements…"
     case "preparing": return "Preparing…"
     case "compiling": return "Compiling kernels…"
     case "optimizing": return describeOptimizing(Option.map(plannedAllocation, (plan) => plan.device), hardware)

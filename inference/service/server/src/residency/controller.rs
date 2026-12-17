@@ -235,6 +235,12 @@ pub struct ModelInstances {
 }
 
 impl ModelInstances {
+    /// Wake the standing measurement job (portable Measure): so hardware figures can finish
+    /// before the user clicks Load, without Load having to discover Unmeasured prices first.
+    pub fn nudge_standing_measurement(&self) {
+        self.environment.device.requested();
+    }
+
     /// Start the residency actor and the resident-worker supervisor.
     pub fn start(environment: ResidencyEnvironment) -> Self {
         Self::start_with_revision(environment, 0)
@@ -1651,6 +1657,23 @@ impl EngineResidency {
             let configuration = target.configuration;
             let auto_drafter = target.stable_auto_key.is_some();
             let resolved = Arc::new(environment.configurations.resolve(&configuration).await?);
+
+            // Spec: wait for standing figures first *without* the device. Preempting the
+            // measurement job before prices exist forces it to restart and leaves Load stuck on
+            // Queued ("Waiting for memory") until that long job finishes again.
+            if environment.measurement.borrow().measurements.stage()
+                == crate::assessment::measurement::Stage::Unmeasured
+            {
+                tracing::info!(
+                    "load defers for standing figures before taking the device (measurement still Unmeasured)"
+                );
+                settle_prices(
+                    &environment.device,
+                    &environment.measurement,
+                    self.defer_unpriced(instance_id, &resolved.configuration),
+                )
+                .await?;
+            }
 
             let ((worker, connection, effective_resolved, effective_preview), _initial_preview, _device) = run_priced(
                 || self.preview_for_load(&resolved.configuration),
