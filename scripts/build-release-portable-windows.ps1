@@ -108,10 +108,9 @@ if (Test-Path -LiteralPath $ZipPath) {
 }
 
 Write-Host "==> Packing portable zip at $ZipPath"
-# Zip root = MAGNITUDE_HOME layout so extract-over-old-version works.
-# -C + . includes dot entries (e.g. .magnitude) without relying on shell globbing.
-& tar.exe -a -cf $ZipPath -C $PortableRoot .
-if ($LASTEXITCODE -ne 0) { throw "zip create failed with exit $LASTEXITCODE" }
+# Zip root = MAGNITUDE_HOME layout (cli/, .magnitude/, run-portable.cmd).
+# Pack named children — never `tar -C root .` (writes `./`, Explorer Extract All fails).
+New-PortableWindowsZip -PortableRoot $PortableRoot -ZipPath $ZipPath
 
 Write-Host "==> Removing intermediate host artifacts at $output"
 if (Test-Path -LiteralPath $output) {

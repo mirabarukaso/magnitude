@@ -5,7 +5,7 @@ import { injectPaletteCssVars } from "../styles/palette-css-vars"
 
 export type AppearancePreference = typeof AppearancePreferenceSchema.Type
 export type ResolvedAppearance = Exclude<AppearancePreference, "system">
-export type ChatFontSize = "sm" | "md" | "lg"
+export type ChatFontSize = "sm" | "md" | "lg" | "xl" | "xxl"
 
 const CHAT_FONT_STORAGE_KEY = "magnitude:chat-font-size"
 
@@ -16,6 +16,8 @@ const chatFontMetrics: Record<
   sm: { size: "13px", line: "22px", code: "12px" },
   md: { size: "14px", line: "24px", code: "12px" },
   lg: { size: "16px", line: "26px", code: "13px" },
+  xl: { size: "18px", line: "28px", code: "14px" },
+  xxl: { size: "20px", line: "32px", code: "15px" },
 }
 
 const listeners = new Set<() => void>()
@@ -36,7 +38,9 @@ export const getResolvedAppearance = (): ResolvedAppearance => {
 const readStoredChatFontSize = (): ChatFontSize | undefined => {
   if (typeof localStorage === "undefined") return undefined
   const stored = localStorage.getItem(CHAT_FONT_STORAGE_KEY)
-  return stored === "sm" || stored === "md" || stored === "lg" ? stored : undefined
+  return stored === "sm" || stored === "md" || stored === "lg" || stored === "xl" || stored === "xxl"
+    ? stored
+    : undefined
 }
 
 const applyChatFontSize = (): void => {
