@@ -37,7 +37,7 @@
     "icn:serve": "bun run inference/scripts/build-local.ts --serve",
     "icn:doctor": "cargo run --manifest-path inference/Cargo.toml -p magnitude-service-server -- doctor",
     "icn:version": "cargo run --manifest-path inference/Cargo.toml -p magnitude-service-server -- version --json",
-    "icn:catalog:update": "cargo run --manifest-path inference/Cargo.toml -p magnitude-service-catalog-tool -- update-lock --output inference/catalog/models.lock.json --model-store ~/.magnitude/models --cache-root ~/.magnitude/cache",
+    "icn:catalog:update": "cargo run --manifest-path inference/Cargo.toml -p magnitude-service-catalog-tool -- update-lock --output inference/catalog/models.lock.json --model-store inference/target/portable-catalog-store/models --cache-root inference/target/portable-catalog-store/cache",
     "icn:catalog:build-bundle": "bun run --cwd inference catalog:build-bundle"
   },
   "devDependencies": {

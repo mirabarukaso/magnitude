@@ -167,6 +167,8 @@ export const MagnitudeConfigSchema = Schema.Struct({
   providers: SerializableOptional(CustomEndpointDeclarationsSchema),
   autoDownloadUpdates: SerializableOptional(Schema.Boolean),
   pinnedVersion: SerializableOptional(SemverVersionSchema),
+  /** Portable package version stamped on seed config / restored backup (upgrade detection). */
+  portablePackageVersion: SerializableOptional(Schema.NonEmptyTrimmedString.pipe(Schema.maxLength(96))),
   appearance: SerializableOptional(Schema.Literal("system", "light", "dark")),
   modelsDirectory: SerializableOptional(Schema.NonEmptyTrimmedString.pipe(Schema.maxLength(4_096))),
   devices: SerializableOptional(GpuDevicesConfigSchema),

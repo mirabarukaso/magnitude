@@ -1512,12 +1512,18 @@ fn validate_planner_inputs(
         .map(recommendable_model_bundle_key)
         .collect::<BTreeSet<_>>();
     let artifact_bundles = artifacts.keys().cloned().collect::<BTreeSet<_>>();
-    if artifact_bundles != catalog_bundles {
+    let lenient = portable_allows_incomplete_planner_bundle();
+    if (!lenient && artifact_bundles != catalog_bundles)
+        || (lenient && !catalog_bundles.iter().all(|key| artifact_bundles.contains(key)))
+    {
         return Err(InventoryError::Integrity(
             "release planner inputs do not exactly cover the catalog bundles".to_owned(),
         ));
     }
     for (bundle_key, artifact) in artifacts {
+        if lenient && !catalog_bundles.contains(bundle_key) {
+            continue;
+        }
         let bundle = catalog
             .models
             .iter()
@@ -2350,9 +2356,12 @@ fn validate_resolved_catalog(
                 .map(|(_, variant)| (model.id.as_str(), variant.variant_id.as_str()))
         })
         .collect::<BTreeSet<_>>();
+    let lenient = portable_allows_incomplete_planner_bundle();
     if actual.len() != catalog.models.len()
-        || actual.len() != expected.len()
-        || !expected.iter().all(|identity| actual.contains(identity))
+        || (!lenient
+            && (actual.len() != expected.len()
+                || !expected.iter().all(|identity| actual.contains(identity))))
+        || (lenient && !actual.iter().all(|identity| expected.contains(identity)))
     {
         return Err(InventoryError::Integrity(
             "release catalog does not exactly cover its source declarations".to_owned(),
@@ -2563,6 +2572,13 @@ fn recommendable_model(
     })
 }
 
+/// Portable / Hub-disabled installs do not ship or refresh curated Explore catalog headers.
+/// An older planner bundle may omit newly declared models (e.g. after merging main); local GGUF
+/// serving must still start. Full coverage is required when catalog builds are allowed.
+fn portable_allows_incomplete_planner_bundle() -> bool {
+    crate::preview::huggingface_hub_disabled()
+}
+
 fn catalog_from_planner_inputs(
     source: &CatalogSource,
     inputs: &BTreeMap<ServableModelBundleKey, ReleasePlannerInput>,
@@ -2576,6 +2592,7 @@ fn catalog_from_planner_inputs(
             "planner bundle contains duplicate catalog model identities".to_owned(),
         ));
     }
+    let lenient = portable_allows_incomplete_planner_bundle();
     let mut models = Vec::new();
     for declaration in &source.models {
         for (declared_source, variant) in declaration.variants() {
@@ -2585,12 +2602,15 @@ fn catalog_from_planner_inputs(
                 CatalogVariantId::new(variant.variant_id.clone())
                     .map_err(|error| InventoryError::Integrity(error.to_string()))?,
             );
-            let input = by_identity.get(&identity).ok_or_else(|| {
-                InventoryError::Integrity(format!(
+            let Some(input) = by_identity.get(&identity) else {
+                if lenient {
+                    continue;
+                }
+                return Err(InventoryError::Integrity(format!(
                     "planner bundle is missing catalog model {} variant {}",
                     declaration.id, variant.variant_id
-                ))
-            })?;
+                )));
+            };
             let model = recommendable_model(
                 source,
                 declaration,
@@ -2609,7 +2629,7 @@ fn catalog_from_planner_inputs(
             models.push(model);
         }
     }
-    if models.len() != inputs.len() {
+    if !lenient && models.len() != inputs.len() {
         return Err(InventoryError::Integrity(
             "planner bundle contains models absent from the source catalog".to_owned(),
         ));

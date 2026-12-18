@@ -8,6 +8,13 @@ Chat sessions (event log, message tree / active path, edit·retry siblings, fork
 specified in [`packages/acn/docs/chat-sessions.md`](packages/acn/docs/chat-sessions.md). Read that
 before changing chat protocol or folds; on rebase conflicts prefer it over linear-transcript code.
 
+On the `portable` branch: **never download** product remotes (Hub / catalog-tool / hosted installers)
+during compile or serve; never write `%USERPROFILE%\.magnitude`. Reuse/copy planner bundles; after
+build, print hints only. Optional Hub refresh is a separate manual tool:
+`scripts/refresh-portable-planner-bundle.ps1 -AllowHub` — see
+[`docs/portable-planner-bundle.md`](docs/portable-planner-bundle.md). Also
+[`docs/portable.md`](docs/portable.md) (RED LINE) and [`docs/portable-merge.md`](docs/portable-merge.md).
+
 ## Engineering principles
 
 These must hold for every design and every change.

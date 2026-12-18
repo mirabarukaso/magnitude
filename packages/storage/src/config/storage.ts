@@ -25,8 +25,10 @@ import {
 import type { ConfigStorageShape } from "./contracts";
 import {
   isCompleteConfigBackup,
+  isPortablePackageUpgrade,
   isPortableSeedConfig,
   parseConfigJsonObject,
+  portablePackageVersionOf,
 } from "./config-backup";
 
 const DEFAULT_CONFIG = Schema.decodeUnknownSync(MagnitudeConfigSchema)({});
@@ -78,12 +80,12 @@ export function makeConfigStorage(): Effect.Effect<
 
     /**
      * If `config.json` is a portable seed and `config.backup.json` holds a complete config,
-     * restore the backup text onto `config.json` and return its decoded value.
+     * restore the backup onto `config.json`, stamp `portablePackageVersion` from the seed when
+     * present, and (on package upgrade) leave a pending planner-catalog refresh flag.
      */
-    const restoreFromCompleteBackupUnlocked = (): Effect.Effect<
-      MagnitudeConfig | null,
-      PlatformError
-    > =>
+    const restoreFromCompleteBackupUnlocked = (
+      seed: Record<string, unknown> | null,
+    ): Effect.Effect<MagnitudeConfig | null, PlatformError> =>
       Effect.gen(function* () {
         const backupText = yield* fs.readFileString(g.configBackupFile).pipe(
           Effect.catchTag("SystemError", (error) =>
@@ -102,14 +104,41 @@ export function makeConfigStorage(): Effect.Effect<
           );
           return null;
         }
-        yield* writeConfigTextUnlocked(backupText);
+        const seedVersion = portablePackageVersionOf(seed);
+        const upgrade = isPortablePackageUpgrade(seed, raw);
+        const stampedObject =
+          seedVersion !== undefined
+            ? { ...raw, portablePackageVersion: seedVersion }
+            : raw;
+        const stampedText = `${JSON.stringify(stampedObject, null, 2)}\n`;
+        const stampedDecoded = yield* Schema.decodeUnknown(Schema.parseJson(MagnitudeConfigSchema))(stampedText).pipe(
+          Effect.option
+        );
+        const configText = Option.isSome(stampedDecoded) ? stampedText : backupText;
+        const configValue = Option.isSome(stampedDecoded) ? stampedDecoded.value : decoded.value;
+        yield* writeConfigTextUnlocked(configText);
+        if (Option.isSome(stampedDecoded) && isCompleteConfigBackup(stampedObject)) {
+          yield* writeBackupTextUnlocked(configText);
+        }
+        if (upgrade) {
+          const pending = `${JSON.stringify({
+            reason: "portable-package-upgrade",
+            from: portablePackageVersionOf(raw) ?? null,
+            to: seedVersion ?? null,
+          })}\n`;
+          yield* writeTextFileAtomic(g.portableCatalogRefreshPendingFile, pending).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs)
+          );
+        }
         yield* Effect.logWarning("Restored Magnitude config from backup after portable seed overwrite").pipe(
           Effect.annotateLogs({
             path: g.configFile,
             backupPath: g.configBackupFile,
+            portableUpgrade: upgrade,
+            portablePackageVersion: seedVersion ?? "",
           })
         );
-        return decoded.value;
+        return configValue;
       });
 
     const writeConfigUnlocked = (
@@ -163,7 +192,7 @@ export function makeConfigStorage(): Effect.Effect<
         if (result._tag === "Malformed") {
           const backupPath = yield* preserveCorruptOriginal(result.originalText);
           // Prefer a complete backup over writing empty defaults after a zip overwrite that truncated JSON.
-          const restored = yield* restoreFromCompleteBackupUnlocked();
+          const restored = yield* restoreFromCompleteBackupUnlocked(parseConfigJsonObject(result.originalText));
           if (restored !== null) return restored;
           yield* writeConfigUnlocked(DEFAULT_CONFIG);
           yield* Effect.logWarning("Recovered malformed Magnitude config").pipe(
@@ -177,7 +206,7 @@ export function makeConfigStorage(): Effect.Effect<
         }
         const raw = parseConfigJsonObject(result.originalText);
         if (raw !== null && isPortableSeedConfig(raw)) {
-          const restored = yield* restoreFromCompleteBackupUnlocked();
+          const restored = yield* restoreFromCompleteBackupUnlocked(raw);
           if (restored !== null) return restored;
         } else if (raw !== null && isCompleteConfigBackup(raw)) {
           yield* refreshCompleteBackupUnlocked(result.originalText);

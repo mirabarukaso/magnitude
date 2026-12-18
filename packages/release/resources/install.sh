@@ -737,6 +737,13 @@ install_desktop_linux() {
   fi
 }
 
+# Portable fork RED LINE: this script writes ~/.magnitude and fetches hosted installs.
+# Use the portable zip / MAGNITUDE_HOME layout instead (docs/portable.md).
+# Opt-in only for upstream-compat tests: MAGNITUDE_ALLOW_OFFICIAL_INSTALLER=1
+if [ "${MAGNITUDE_ALLOW_OFFICIAL_INSTALLER:-}" != "1" ]; then
+  fail 'This portable fork does not use install.sh (it installs into ~/.magnitude and downloads from the hosted channel). Use the portable zip with MAGNITUDE_HOME. See docs/portable.md.'
+fi
+
 case "$(uname -s)" in
   Darwin) if [ "$desktop" = yes ]; then install_desktop_macos; else install_cli darwin macOS; fi ;;
   Linux) if [ "$desktop" = yes ]; then install_desktop_linux; else install_cli linux Linux; fi ;;

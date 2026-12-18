@@ -22,6 +22,7 @@ pub fn is_portable() -> bool {
 }
 
 /// Portable builds and explicit opt-in both refuse Hugging Face hub HTTP.
+/// No carve-outs: portable must never dial Hub during compile or serve.
 pub fn huggingface_hub_disabled() -> bool {
     is_portable() || env_truthy("MAGNITUDE_DISABLE_HF_HUB")
 }
