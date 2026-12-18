@@ -4,8 +4,6 @@ This branch ships a **portable CLI + embedded browser UI** only. There is no Ele
 
 Comparison with `main`: see the root [README](../README.md). Publishing a fork GitHub Release: [portable-release.md](./portable-release.md).
 
-This document is English only (same as the other portable docs on this branch).
-
 ## What it is
 
 | Included | Not included |
@@ -19,6 +17,24 @@ This document is English only (same as the other portable docs on this branch).
 | OTLP export to **loopback only** | OTLP (or any Hub/download) to remote hosts |
 
 The service binary (`magnitude-service`) embeds the web UI at compile time. CLI `serve` starts that service; you need both in the package.
+
+## RED LINE — no unauthorized downloads (compile or serve)
+
+**Never** dial Hub, magnitude.dev, or other product remotes during portable **compile** or **serve**. Do not “helpfully” refresh curated catalog headers, pull models, or run catalog-tool as a side effect.
+
+| Forbidden | Examples |
+|-----------|----------|
+| Default user Magnitude home I/O | `%USERPROFILE%\.magnitude`, `~/.magnitude`, `%LOCALAPPDATA%\Magnitude` |
+| Network product downloads | Hub resolve / catalog-tool `build-bundle` / install.ps1 hosted fetch during build or first run |
+| Silent “upgrade” side effects | Engine/runtime rewrite outside the chosen `PortableRoot` |
+
+**Allowed:** local reuse/copy of an existing `model-planner-inputs.bundle`; stage into the chosen `PortableRoot`; local GGUF under configured folders. Host build **skips** inference smoke under `--portable-only`. Runtime under `MAGNITUDE_HOME` **tolerates** an incomplete curated planner bundle.
+
+**When an external update is truly needed:** after a successful build, scripts print **hints only**. Use the standalone tool (requires `-AllowHub`) — never from serve/build:
+
+`scripts/refresh-portable-planner-bundle.ps1` — see [portable-planner-bundle.md](./portable-planner-bundle.md).
+
+Do **not** run `install.ps1` / `install.sh` on this fork. Every **merge/rebase** must re-run the [overreach audit](./portable-merge.md#overreach-audit-red-line--every-upgrade).
 
 ## Build and clean
 
@@ -64,7 +80,7 @@ pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -PortableRoot D:\Magnit
 pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -Deep
 ```
 
-**Build notes:** the incremental script passes `--incremental-inference --portable-only` so Cargo does not wipe `inference/target/release-<host>/` and host packaging skips unused cli/acn archives. The release script omits `--incremental-inference` (clean target) but still uses `--portable-only`. Both reuse a checksum-verified `node.lib` cache under `inference/target/node-lib/`. Bun still recompiles CLI/ACN (including `web/`) on each run.
+**Build notes:** the incremental script passes `--incremental-inference --portable-only` so Cargo does not wipe `inference/target/release-<host>/` and host packaging skips unused cli/acn archives. The release script omits `--incremental-inference` (clean target) but still uses `--portable-only`. Both reuse a checksum-verified `node.lib` cache under `inference/target/node-lib/` (toolchain only; not product Hub). Bun still recompiles CLI/ACN (including `web/`) on each run. Catalog-tool / Hub product downloads are **never** invoked; post-build hints only.
 
 ## Layout and start
 
@@ -84,10 +100,11 @@ Staging strips host tarballs, absolute `magnitude-home` sidecars, and prior-run 
 
 ### Config overwrite safety
 
-Extracting a new zip over an existing tree replaces `.magnitude/config.json` with the portable seed (`autoDownloadUpdates` / optional `modelsDirectory`). To avoid losing hand-edited settings:
+Extracting a new zip over an existing tree replaces `.magnitude/config.json` with the portable seed (`autoDownloadUpdates`, `portablePackageVersion`, optional `modelsDirectory`). To avoid losing hand-edited settings:
 
-1. Every successful load or save of a **complete** config (any key beyond the portable seed) refreshes `.magnitude/config.backup.json`.
-2. On the next start, if `config.json` looks like that seed **and** `config.backup.json` is present, complete, and readable, Magnitude restores the backup onto `config.json` and continues.
+1. Every successful load or save of a **complete** config (any key beyond the portable seed) refreshes `.magnitude/config.backup.json` (including `portablePackageVersion` when stamped).
+2. On the next start, if `config.json` looks like that seed **and** `config.backup.json` is present, complete, and readable, Magnitude restores the backup onto `config.json`, stamps the seed’s `portablePackageVersion`, and continues.
+3. If the backup’s version differs from the seed (or the backup has **no** version = legacy upgrade), a notice flag may be left; first run **logs a tip only** (no download). Same-version re-extract restores settings only.
 
 First-run seeds with no backup are left unchanged. Corrupt backups are ignored.
 

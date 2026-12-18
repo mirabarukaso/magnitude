@@ -914,6 +914,7 @@ pub(crate) fn huggingface_hub_disabled() -> bool {
             Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
         )
     };
+    // Portable RED LINE: no Hub during compile or serve (no carve-outs).
     truthy("MAGNITUDE_PORTABLE")
         || truthy("MAGNITUDE_DISABLE_HF_HUB")
         || std::env::var("MAGNITUDE_HOME")

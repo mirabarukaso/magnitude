@@ -88,10 +88,13 @@ function Stage-PortableWindowsLayout {
   }
   New-Item -ItemType Directory -Force -Path (Join-Path $magnitudeDir 'models') | Out-Null
 
-  # Fresh portable config only (no machine-specific paths inherited from a previous serve).
+  # Fresh portable seed only (no machine-specific paths inherited from a previous serve).
+  # portablePackageVersion lets first-run detect package upgrades vs same-version re-extract
+  # when a complete config.backup.json is present (see packages/storage config-backup).
   $configPath = Join-Path $magnitudeDir 'config.json'
   $config = [ordered]@{
     autoDownloadUpdates = $false
+    portablePackageVersion = $version
   }
   if ($ModelsDirectory) {
     $config.modelsDirectory = [IO.Path]::GetFullPath($ModelsDirectory)
@@ -156,6 +159,127 @@ if "%~1"=="" (
   }
 
   return $version
+}
+
+function Get-PortableForbiddenHomeRoots {
+  # RED LINE: portable builds must never read/write the default user Magnitude home.
+  $roots = [System.Collections.Generic.List[string]]::new()
+  if ($env:USERPROFILE) {
+    [void]$roots.Add([IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.magnitude')))
+  }
+  if ($env:HOME) {
+    [void]$roots.Add([IO.Path]::GetFullPath((Join-Path $env:HOME '.magnitude')))
+  }
+  if ($env:LOCALAPPDATA) {
+    [void]$roots.Add([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Magnitude')))
+  }
+  return $roots
+}
+
+function Assert-PortableBuildPath {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [Parameter(Mandatory = $true)][string]$Label
+  )
+  $full = [IO.Path]::GetFullPath($Path)
+  foreach ($forbidden in Get-PortableForbiddenHomeRoots) {
+    $prefix = $forbidden.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($full.Equals($forbidden, [StringComparison]::OrdinalIgnoreCase) `
+      -or $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      throw @"
+Portable RED LINE: $Label must not use the default user Magnitude home.
+  path: $full
+  forbidden: $forbidden
+Use a repo-local scratch under inference/target/ or the chosen PortableRoot (MAGNITUDE_HOME) only.
+"@
+    }
+  }
+}
+
+function Resolve-PortableCatalogInputs {
+  <#
+  .SYNOPSIS
+    Provide a planner bundle for packaging without any network download.
+
+  .DESCRIPTION
+    RED LINE: never dial Hub / download curated catalog headers during compile. Reuse or copy a
+    local bundle only. Engine under MAGNITUDE_HOME tolerates incomplete curated headers; local GGUF
+    still works.
+  #>
+  param(
+    [Parameter(Mandatory = $true)][string]$RepoRoot,
+    [Parameter(Mandatory = $true)][string]$CatalogOutputDir,
+    [Parameter(Mandatory = $true)][string]$PortableRoot
+  )
+
+  $bundle = Join-Path $CatalogOutputDir 'model-planner-inputs.bundle'
+  Assert-PortableBuildPath -Path $bundle -Label 'catalog bundle output'
+
+  if (Test-Path -LiteralPath $bundle) {
+    Write-Host '==> catalog bundle: reuse existing (no download during compile)'
+    Write-Host "  $bundle"
+    return
+  }
+
+  $fromPortable = Join-Path $PortableRoot '.magnitude\engine\catalog\model-planner-inputs.bundle'
+  if (Test-Path -LiteralPath $fromPortable) {
+    New-Item -ItemType Directory -Force -Path $CatalogOutputDir | Out-Null
+    Copy-Item -LiteralPath $fromPortable -Destination $bundle -Force
+    Write-Host '==> catalog bundle: copied from PortableRoot (no download during compile)'
+    Write-Host "  from: $fromPortable"
+    Write-Host "  to:   $bundle"
+    return
+  }
+
+  throw @"
+No planner bundle at:
+  $bundle
+Portable RED LINE: builds must not download curated catalog headers.
+Place/copy model-planner-inputs.bundle at the path above (or under PortableRoot\.magnitude\engine\catalog\).
+"@
+}
+
+function Write-PortableExternalUpdateHints {
+  <#
+  .SYNOPSIS
+    After a successful portable build, print tips for optional external updates — never download.
+  #>
+  param(
+    [Parameter(Mandatory = $true)][string]$RepoRoot,
+    [Parameter(Mandatory = $true)][string]$PortableRoot,
+    [Parameter(Mandatory = $true)][string]$CatalogOutputDir
+  )
+
+  $modelsJson = Join-Path $RepoRoot 'inference\catalog\models.json'
+  $bundle = Join-Path $CatalogOutputDir 'model-planner-inputs.bundle'
+  $stagedBundle = Join-Path $PortableRoot '.magnitude\engine\catalog\model-planner-inputs.bundle'
+
+  Write-Host ''
+  Write-Host '==> External update hints (portable RED LINE: nothing was downloaded)'
+  Write-Host '  Compile/serve must not dial Hub, magnitude.dev, or other product remotes.'
+
+  $hintCatalog = $false
+  if ((Test-Path -LiteralPath $modelsJson) -and (Test-Path -LiteralPath $bundle)) {
+    $catalogTime = (Get-Item -LiteralPath $modelsJson).LastWriteTimeUtc
+    $bundleTime = (Get-Item -LiteralPath $bundle).LastWriteTimeUtc
+    if ($catalogTime -gt $bundleTime) {
+      $hintCatalog = $true
+      Write-Host "  NOTE: inference/catalog/models.json is newer than the planner bundle ($bundle)."
+      Write-Host '  Curated Explore headers may be incomplete; local GGUF is unaffected.'
+      Write-Host '  Optional Hub refresh (manual only):'
+      Write-Host "    pwsh -File scripts/refresh-portable-planner-bundle.ps1 -AllowHub -PortableRoot `"$PortableRoot`" -AlsoUpdateCatalogInputs"
+      Write-Host '  Docs: docs/portable-planner-bundle.md'
+    }
+  } elseif (-not (Test-Path -LiteralPath $bundle) -and -not (Test-Path -LiteralPath $stagedBundle)) {
+    $hintCatalog = $true
+    Write-Host '  NOTE: no planner bundle found for packaging; stage may be incomplete.'
+    Write-Host '  Docs: docs/portable-planner-bundle.md'
+  }
+
+  if (-not $hintCatalog) {
+    Write-Host '  Planner bundle present; no catalog freshness tip.'
+  }
+  Write-Host '  Hosted CLI/Desktop installers (install.ps1/sh) stay refused on this branch.'
 }
 
 function Resolve-PortableBunExe {

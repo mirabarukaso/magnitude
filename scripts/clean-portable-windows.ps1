@@ -75,6 +75,9 @@ if ($Deep) {
     Where-Object { $_.Name -like 'release-windows-*-msvc' } |
     ForEach-Object { Remove-Tree $_.FullName $_.Name }
 
+  Remove-Tree (Join-Path $repoRoot 'inference\target\portable-catalog-store') 'portable-catalog-store'
+  Remove-Tree (Join-Path $repoRoot 'inference\target\catalog-inputs') 'catalog-inputs'
+
   $binDir = Join-Path $repoRoot 'bin'
   if (Test-Path -LiteralPath $binDir) {
     Get-ChildItem -LiteralPath $binDir -Force -ErrorAction SilentlyContinue |

@@ -20,6 +20,8 @@ param(
   [ValidateSet('windows-x64-msvc', 'windows-arm64-msvc')][string]$HostId = 'windows-x64-msvc',
   [string]$PortableRoot = '',
   [string]$ModelsDirectory = '',
+  # Deprecated: catalog-tool / Hub downloads are never run from this script (RED LINE).
+  [switch]$RebuildCatalog,
   [switch]$SkipCatalogBundle
 )
 
@@ -57,11 +59,13 @@ Write-Host '==> bun install'
 & $bunExe install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw "bun install failed with exit $LASTEXITCODE" }
 
-if (-not $SkipCatalogBundle) {
-  Write-Host '==> catalog bundle'
-  & $bunExe run icn:catalog:build-bundle
-  if ($LASTEXITCODE -ne 0) { throw "catalog:build-bundle failed with exit $LASTEXITCODE" }
+if ($RebuildCatalog) {
+  Write-Warning 'Portable RED LINE: -RebuildCatalog no longer downloads. A tip is printed after the build if the planner bundle looks stale; use scripts/refresh-portable-planner-bundle.ps1 -AllowHub (docs/portable-planner-bundle.md).'
 }
+Resolve-PortableCatalogInputs `
+  -RepoRoot $repoRoot `
+  -CatalogOutputDir $catalog `
+  -PortableRoot $PortableRoot
 
 Write-Host '==> Windows CLI-only host build (--skip-desktop --incremental-inference --portable-only)'
 $shell = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { 'pwsh.exe' } else { 'powershell.exe' }
@@ -85,6 +89,11 @@ Write-Host "==> Removing intermediate host artifacts at $output (deliverable is 
 if (Test-Path -LiteralPath $output) {
   Remove-Item -LiteralPath $output -Recurse -Force
 }
+
+Write-PortableExternalUpdateHints `
+  -RepoRoot $repoRoot `
+  -PortableRoot $PortableRoot `
+  -CatalogOutputDir $catalog
 
 Write-Host ''
 Write-Host 'Portable CLI ready (incremental).'
