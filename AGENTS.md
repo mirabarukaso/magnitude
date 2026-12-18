@@ -4,6 +4,10 @@ Magnitude runs AI models locally. Most work is the inference engine in `inferenc
 the Seismic kernel language and compiler, native kernels for Metal, CUDA, Vulkan and CPU, and `mrig`
 for checks and measurements on hardware. See `inference/AGENTS.md` for engine work.
 
+Chat sessions (event log, message tree / active path, edit·retry siblings, fork, watch diffs) are
+specified in [`packages/acn/docs/chat-sessions.md`](packages/acn/docs/chat-sessions.md). Read that
+before changing chat protocol or folds; on rebase conflicts prefer it over linear-transcript code.
+
 ## Engineering principles
 
 These must hold for every design and every change.

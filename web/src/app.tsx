@@ -7,7 +7,7 @@ import { MachineCardSkeleton, ModelsSkeleton } from "./components/models/skeleto
 import { Skeleton } from "./components/ui/skeleton"
 import { pageLayout } from "./components/page-layout"
 import { ServingUsage } from "./components/serving-usage"
-import { setAppearancePreference, useAppearancePreference } from "./stores/appearance-store"
+import { setAppearancePreference, setChatFontSize, useAppearancePreference, useChatFontSize, type ChatFontSize } from "./stores/appearance-store"
 import { Button } from "./components/ui/button"
 import { Switch } from "./components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
@@ -268,6 +268,20 @@ function Connections({ serviceReady: _serviceReady, selectedModel: _selectedMode
   </div>
 }
 const firstFailure = (results: ReadonlyArray<Result.Result<unknown, unknown>>) => results.find((result): result is Result.Failure<unknown, unknown> => Result.isFailure(result) && !result.waiting)
+function ChatFontSizeRow() {
+  const chatFontSize = useChatFontSize()
+  const sizes: ReadonlyArray<{ value: ChatFontSize; label: string }> = [
+    { value: "sm", label: "S" },
+    { value: "md", label: "M" },
+    { value: "lg", label: "L" },
+  ]
+  return <SettingsRow label="Chat font size" hint="Message text size in chat transcripts." control={
+    <div className="inline-flex rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="Chat font size">
+      {sizes.map(({ value, label }) => (
+        <Button key={value} size="sm" variant={chatFontSize === value ? "secondary" : "ghost"} aria-pressed={chatFontSize === value} onClick={() => setChatFontSize(value)}>{label}</Button>
+      ))}
+    </div>} />
+}
 function ThemeRow() {
   const appearance = useAppearancePreference()
   const session = useSession()
@@ -706,7 +720,7 @@ function SettingsModal({ observation, initial, onClose }: { observation: Service
             description="Try again, or switch to another Settings section."
             actionLabel="Try again"
           >
-            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><LaunchAtLoginRow /><AutomaticUpdatesRow />{!PORTABLE_STRIP_EXPLORE && <HuggingFaceRow />}<ModelIdleTimeoutRow /></SettingsGroup></>}
+            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><ChatFontSizeRow /><LaunchAtLoginRow /><AutomaticUpdatesRow />{!PORTABLE_STRIP_EXPLORE && <HuggingFaceRow />}<ModelIdleTimeoutRow /></SettingsGroup></>}
             {tab === "chat" && <ChatModelSettings initialModel={shortcut ?? undefined} onOpenModels={() => { onClose(); navigate("models") }} />}
             {tab === "storage" && <SettingsGroup><ModelStorageRow /><ModelLocationsRow onManage={() => setLocations(true)} /></SettingsGroup>}
             {tab === "network" && <SettingsGroup><NetworkAccessRows /></SettingsGroup>}

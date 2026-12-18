@@ -1,6 +1,7 @@
 import { ParseResult, Schema } from "effect"
 import {
   SessionEvent,
+  StoredBranchSelected,
   StoredMessageSent,
   StoredResponseEnded,
   StoredResponseOutput,
@@ -21,6 +22,7 @@ const stored: { readonly [Type in SessionEvent["_tag"]]: Schema.Schema<Extract<S
   response_started: StoredResponseStarted,
   response_output: StoredResponseOutput,
   response_ended: StoredResponseEnded,
+  branch_selected: StoredBranchSelected,
 }
 const isType = (type: string): type is SessionEvent["_tag"] => Object.hasOwn(stored, type)
 const schemaOf = (type: SessionEvent["_tag"]) => stored[type] as Schema.Schema<SessionEvent, Versioned>

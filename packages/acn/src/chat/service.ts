@@ -6,13 +6,16 @@ import {
   type ChatAttachment,
   type ChatAttachmentContent,
   type ChatAttachmentRejected,
-  type ChatBusy,
+  ChatBusy,
+  type ChatEditPayload,
+  type ChatForkPayload,
   type ChatMessage,
   type ChatMessagePayload,
   ChatNotFound,
   type ChatPage,
   type ChatRenamePayload,
   type ChatRetryPayload,
+  type ChatSelectPayload,
   type ChatStopPayload,
   ChatStorageFailed,
   type ChatSummary,
@@ -24,12 +27,12 @@ import {
   type SessionEvent,
   type SessionId,
 } from "@magnitudedev/acn-protocol"
-import { ChatStore, type ChatSessionRecord, type ChatStoreError, committedRecord, isChatStoreError, renamedRecord } from "@magnitudedev/storage"
+import { ChatStore, type ChatSessionRecord, type ChatStoreError, type StoredChatAttachment, committedRecord, isChatStoreError, renamedRecord } from "@magnitudedev/storage"
 import { AcnChanges } from "../changes"
 import { hasImageUpload, materializeUploads } from "./attachments"
 import * as Commands from "./commands"
 import { ChatAttachmentReader, ChatEngine, settled, storageFailed } from "./engine"
-import { lastObserved, Live, Seen, Transcript } from "./folds"
+import { activeTranscript, lastObserved, Live, Seen, Transcript } from "./folds"
 import { Generation } from "./generation"
 import { ChatInference } from "./inference"
 import { makeInstances } from "./instances"
@@ -45,6 +48,15 @@ export interface ChatService {
   readonly retry: (
     input: ChatRetryPayload
   ) => Effect.Effect<void, ChatNotFound | ChatBusy | InvalidChatRequest | ServableModelsUnavailable | ChatStorageFailed>
+  readonly edit: (
+    input: ChatEditPayload
+  ) => Effect.Effect<void, ChatNotFound | ChatBusy | InvalidChatRequest | ChatAttachmentRejected | ServableModelsUnavailable | ChatStorageFailed>
+  readonly selectBranch: (
+    input: ChatSelectPayload
+  ) => Effect.Effect<void, ChatNotFound | ChatBusy | InvalidChatRequest | ChatStorageFailed>
+  readonly fork: (
+    input: ChatForkPayload
+  ) => Effect.Effect<void, ChatNotFound | ChatBusy | InvalidChatRequest | ChatStorageFailed>
   readonly rename: (input: ChatRenamePayload) => Effect.Effect<void, ChatNotFound | InvalidChatRequest | ChatStorageFailed>
   readonly stop: (input: ChatStopPayload) => Effect.Effect<void, ChatNotFound | InvalidChatRequest | ChatStorageFailed>
   readonly remove: (chatId: SessionId) => Effect.Effect<void, ChatStorageFailed>
@@ -66,14 +78,16 @@ export const ChatEngineDefinition = ChatEngine.make({
 const summaryOf = (record: ChatSessionRecord, transcript: ReadonlyArray<ChatMessage>): ChatSummary =>
   Data.struct({ ...record, time: Data.struct(record.time), running: Option.isSome(runningResponse(transcript)) })
 
+const pathOf = (tree: import("./folds").ChatTree) => activeTranscript(tree)
+
 /**
  * A response found running when its session opens belonged to a runtime that is gone: a session has
  * one instance at a time, which closes once idle, or when it fails, leaving the response it ran to
  * the session's next open. It ended when it was last observed. Returns whether it ended one.
  */
 const recover = ({ read, emit }: { readonly read: ProjectionReader; readonly emit: Emit<SessionEvent, ChatStoreError> }) =>
-  Effect.flatMap(read.get(Transcript), (transcript) =>
-    Option.match(runningResponse(transcript), {
+  Effect.flatMap(read.get(Transcript), (tree) =>
+    Option.match(runningResponse(pathOf(tree)), {
       onNone: () => Effect.succeed(false),
       onSome: (response) => Effect.as(emit({
         _tag: "response_ended",
@@ -106,16 +120,25 @@ const ChatFacade = ChatEngine.Facade.define({
       send: (input: ChatMessagePayload, attachments: ReadonlyArray<ChatAttachment> = []) =>
         command(Commands.send(input, attachments)),
       retry: (input: ChatRetryPayload) => command(Commands.retry(input)),
+      edit: (input: ChatEditPayload, attachments: ReadonlyArray<ChatAttachment> = []) =>
+        command(Commands.edit(input, attachments)),
+      select: (input: ChatSelectPayload) => command(Commands.select(input)),
       stop: (input: ChatStopPayload) => command(Commands.stop(input)),
     }
   },
   queries: ({ read }) => ({
     states: () => settled(Commands.states(read)),
-    transcript: () => settled(read.get(Transcript)),
-    view: () => settled(Effect.map(Effect.all({ messages: read.get(Transcript), live: read.get(Live) }), Data.struct)),
+    transcript: () => settled(Effect.map(read.get(Transcript), pathOf)),
+    view: () => settled(Effect.map(
+      Effect.all({ tree: read.get(Transcript), live: read.get(Live) }),
+      ({ tree, live }) => Data.struct({ messages: pathOf(tree), live }),
+    )),
     watched: (record: Effect.Effect<Option.Option<ChatSessionRecord>>) => settled(Effect.map(
-      Effect.all({ record, messages: read.get(Transcript), live: read.get(Live) }),
-      ({ record, messages, live }): View => Data.struct({ chat: Option.map(record, (found) => summaryOf(found, messages)), messages, live })
+      Effect.all({ record, tree: read.get(Transcript), live: read.get(Live) }),
+      ({ record, tree, live }): View => {
+        const messages = pathOf(tree)
+        return Data.struct({ chat: Option.map(record, (found) => summaryOf(found, messages)), messages, live })
+      },
     )),
   }),
 })
@@ -128,14 +151,85 @@ interface View {
 
 /**
  * The one update that takes a watcher from one view to the next: every part that changed, by
- * identity. A view is read in one step, so its parts are those of one settled state.
+ * identity. A view is read in one step, so its parts are those of one settled state. When the path
+ * shortens, `length` tells the client to drop the old tail.
  */
 const changeBetween = (previous: View, current: View): ChatUpdate => ({
   _tag: "changed",
   chat: Equal.equals(previous.chat, current.chat) ? Option.none() : current.chat,
   messages: current.messages.flatMap((message, index) => previous.messages[index] === message ? [] : [{ index, message }]),
+  length: current.messages.length === previous.messages.length ? Option.none() : Option.some(current.messages.length),
   live: Equal.equals(previous.live, current.live) ? Option.none() : Option.some(current.live),
 })
+
+/** Linear session events for a forked path: no parent / replaces / branch_selected. */
+const linearEventsFromPath = (path: ReadonlyArray<ChatMessage>): ReadonlyArray<SessionEvent> =>
+  path.flatMap((message): ReadonlyArray<SessionEvent> => {
+    if (message._tag === "user") {
+      return [{
+        _tag: "message_sent",
+        time: message.time,
+        messageId: message.id,
+        text: message.text,
+        attachments: message.attachments,
+        parent: Option.none(),
+      }]
+    }
+    const started: SessionEvent = {
+      _tag: "response_started",
+      time: message.started,
+      responseId: message.id,
+      replaces: Option.none(),
+      parent: Option.none(),
+      model: message.model,
+      reasoningEffort: message.reasoningEffort,
+      settings: message.settings,
+    }
+    const outputs: ReadonlyArray<SessionEvent> = message.content.map((part) => ({
+      _tag: "response_output" as const,
+      time: part.time.started,
+      responseId: message.id,
+      part: part._tag,
+      deltas: [part.text] as const,
+      at: [0] as const,
+    }))
+    const ended: ReadonlyArray<SessionEvent> = Option.match(message.end, {
+      onNone: () => [],
+      onSome: (end) => [{
+        _tag: "response_ended" as const,
+        time: end.time,
+        responseId: message.id,
+        outcome: end.outcome,
+        usage: end.usage,
+        timings: end.timings,
+      }],
+    })
+    return [started, ...outputs, ...ended]
+  })
+
+const attachmentIdsOf = (path: ReadonlyArray<ChatMessage>): ReadonlyArray<AttachmentId> =>
+  path.flatMap((message) => {
+    if (message._tag !== "user") return []
+    return message.attachments.map((attachment) =>
+      attachment._tag === "image" ? attachment.image.id : attachment.id)
+  })
+
+const retainedAttachments = (
+  of: ChatMessage,
+  retained: ReadonlyArray<AttachmentId>,
+): Effect.Effect<ReadonlyArray<ChatAttachment>, InvalidChatRequest> => {
+  if (of._tag !== "user") return Effect.fail(new InvalidChatRequest({ reason: "not_user_message" }))
+  const byId = new Map(of.attachments.map((attachment) => [
+    attachment._tag === "image" ? attachment.image.id : attachment.id,
+    attachment,
+  ] as const))
+  return Effect.forEach(retained, (id) => {
+    const found = byId.get(id)
+    return found === undefined
+      ? Effect.fail(new InvalidChatRequest({ reason: "no_such_attachment" }))
+      : Effect.succeed(found)
+  })
+}
 
 /** A failed instance's failure, as clients are told it: the store's, or a defect. */
 const failedWith = (closure: Extract<Closure<ChatStoreError>, { _tag: "Failed" }>): Effect.Effect<never, ChatStorageFailed> =>
@@ -246,7 +340,7 @@ export const ChatServiceLive = Layer.scoped(
     const notFound = (chatId: SessionId) => () => new ChatNotFound({ chatId })
 
     /** The model must be served for text, with the reasoning effort (and vision, when images are attached) it supports. */
-    const validate = (input: ChatMessagePayload | ChatRetryPayload) => Effect.gen(function* () {
+    const validate = (input: ChatMessagePayload | ChatRetryPayload | ChatEditPayload) => Effect.gen(function* () {
       const { model, reasoningEffort } = input
       const served = yield* inference.models
       const found = served.data.find((candidate) => candidate.id === model)
@@ -361,6 +455,96 @@ export const ChatServiceLive = Layer.scoped(
         )
       })),
       retry: (input) => unlessReplayed(input, Commands.retryReplayed(input), (mutations) => mutations.retry(input)),
+      edit: (input) => withChat(input.chatId, (instance) => Effect.gen(function* () {
+        const states = yield* instance.facade.queries.states.get()
+        if (!states.exists) return yield* new ChatNotFound({ chatId: input.chatId })
+        if (Commands.editReplayed(input)(states)) {
+          yield* decide(instance, instance.facade.mutations.edit(input), notFound(input.chatId))
+          return
+        }
+        yield* validate(input)
+        const of = states.transcript.find((message) => message.id === input.of)
+        if (of === undefined) {
+          return yield* new InvalidChatRequest({ reason: "not_on_path" })
+        }
+        const kept = yield* retainedAttachments(of, input.retained)
+        const { attachments: uploaded, stored } = yield* materializeUploads(input.uploads)
+        const attachments = [...kept, ...uploaded]
+        if (stored.length > 0) {
+          yield* store.saveAttachments(input.chatId, stored).pipe(Effect.mapError(storageFailed))
+        }
+        yield* decide<ChatNotFound | ChatBusy | InvalidChatRequest>(
+          instance,
+          instance.facade.mutations.edit(input, attachments),
+          notFound(input.chatId),
+        ).pipe(
+          Effect.tapError(() =>
+            stored.length === 0
+              ? Effect.void
+              : store.deleteAttachments(input.chatId, stored.map((item) => item.id)).pipe(Effect.ignore),
+          ),
+        )
+      })),
+      selectBranch: (input) => withChat(input.chatId, (instance) => Effect.gen(function* () {
+        const states = yield* instance.facade.queries.states.get()
+        if (!states.exists) return yield* new ChatNotFound({ chatId: input.chatId })
+        yield* decide(instance, instance.facade.mutations.select(input), notFound(input.chatId))
+      })),
+      fork: (input) => Effect.gen(function* () {
+        const source = yield* withChat(input.chatId, (instance) => Effect.gen(function* () {
+          const states = yield* instance.facade.queries.states.get()
+          if (!states.exists) return yield* new ChatNotFound({ chatId: input.chatId })
+          if (Option.isSome(runningResponse(states.transcript))) {
+            return yield* new ChatBusy({ chatId: input.chatId })
+          }
+          const through = Option.getOrElse(input.through, () => Option.getOrThrow(states.tree.current))
+          if (!Commands.messageOnPath(states.transcript, through)) {
+            return yield* new InvalidChatRequest({ reason: "not_on_path" })
+          }
+          const end = states.transcript.findIndex((message) => message.id === through)
+          return states.transcript.slice(0, end + 1)
+        }))
+        const existing = yield* store.record(input.forkId).pipe(Effect.mapError(storageFailed))
+        if (Option.isSome(existing)) {
+          const first = source[0]
+          if (first === undefined) return
+          // Replay: same fork id already holds this conversation.
+          const opened = yield* withChat(input.forkId, (instance) => instance.facade.queries.transcript.get())
+          if (opened[0]?.id === first.id) return
+          return yield* new InvalidChatRequest({ reason: "ids_in_use" })
+        }
+        const events = linearEventsFromPath(source)
+        if (events.length === 0) return yield* new InvalidChatRequest({ reason: "no_such_message" })
+        const ids = attachmentIdsOf(source)
+        const copied: ReadonlyArray<StoredChatAttachment> = ids.length === 0
+          ? []
+          : [...(yield* store.readAttachments(input.chatId, ids).pipe(Effect.mapError(storageFailed))).values()]
+        if (copied.length > 0) {
+          yield* store.saveAttachments(input.forkId, copied).pipe(Effect.mapError(storageFailed))
+        }
+        yield* store.session(input.forkId).commit(events).pipe(
+          Effect.mapError(storageFailed),
+          Effect.tapError(() =>
+            copied.length === 0
+              ? Effect.void
+              : store.deleteAttachments(input.forkId, copied.map((item) => item.id)).pipe(Effect.ignore),
+          ),
+        )
+        // Title the fork and bump updated so it sorts as recent.
+        yield* Effect.gen(function* () {
+          const time = yield* DateTime.now
+          const record = yield* store.record(input.forkId).pipe(Effect.mapError(storageFailed))
+          if (Option.isNone(record)) return
+          const titled = `Fork of ${record.value.title}`.slice(0, 200)
+          if (titled === record.value.title) return
+          yield* store.rename(input.forkId, {
+            from: record.value.title,
+            title: titled,
+            time,
+          }).pipe(Effect.mapError(storageFailed))
+        })
+        yield* listChanged
+      }),
       /**
        * Renames from the title the client saw, in the record. A chat that already has the title is
        * renamed already, as by a replay; one whose title is neither has been renamed meanwhile,

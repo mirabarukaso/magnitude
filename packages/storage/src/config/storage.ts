@@ -2,7 +2,7 @@ import * as FileSystem from "@effect/platform/FileSystem";
 import * as Path from "@effect/platform/Path";
 import { type PlatformError } from "@effect/platform/Error";
 import { randomUUID } from "node:crypto";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import {
   makeStorageIo,
@@ -23,6 +23,11 @@ import {
   type MagnitudeConfig,
 } from "../types/config";
 import type { ConfigStorageShape } from "./contracts";
+import {
+  isCompleteConfigBackup,
+  isPortableSeedConfig,
+  parseConfigJsonObject,
+} from "./config-backup";
 
 const DEFAULT_CONFIG = Schema.decodeUnknownSync(MagnitudeConfigSchema)({});
 
@@ -40,19 +45,91 @@ export function makeConfigStorage(): Effect.Effect<
     const globalStorage = yield* GlobalStorage;
     const g = globalStorage.paths;
 
+    const writeConfigTextUnlocked = (
+      text: string
+    ): Effect.Effect<void, PlatformError> =>
+      writeTextFileAtomic(g.configFile, text.endsWith("\n") ? text : `${text}\n`).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs)
+      );
+
+    const writeBackupTextUnlocked = (
+      text: string
+    ): Effect.Effect<void, PlatformError> =>
+      writeTextFileAtomic(g.configBackupFile, text.endsWith("\n") ? text : `${text}\n`).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs)
+      );
+
+    /** Refresh the complete-config backup when the text is user-authored; never replace it with a seed. */
+    const refreshCompleteBackupUnlocked = (
+      text: string
+    ): Effect.Effect<void, PlatformError> =>
+      Effect.gen(function* () {
+        const raw = parseConfigJsonObject(text);
+        if (raw === null || !isCompleteConfigBackup(raw)) return;
+        const existing = yield* fs.readFileString(g.configBackupFile).pipe(
+          Effect.catchTag("SystemError", (error) =>
+            error.reason === "NotFound" ? Effect.succeed(null) : Effect.fail(error)
+          )
+        );
+        if (existing !== null && existing === (text.endsWith("\n") ? text : `${text}\n`)) return;
+        if (existing !== null && existing === text) return;
+        yield* writeBackupTextUnlocked(text);
+      });
+
+    /**
+     * If `config.json` is a portable seed and `config.backup.json` holds a complete config,
+     * restore the backup text onto `config.json` and return its decoded value.
+     */
+    const restoreFromCompleteBackupUnlocked = (): Effect.Effect<
+      MagnitudeConfig | null,
+      PlatformError
+    > =>
+      Effect.gen(function* () {
+        const backupText = yield* fs.readFileString(g.configBackupFile).pipe(
+          Effect.catchTag("SystemError", (error) =>
+            error.reason === "NotFound" ? Effect.succeed(null) : Effect.fail(error)
+          )
+        );
+        if (backupText === null) return null;
+        const raw = parseConfigJsonObject(backupText);
+        if (raw === null || !isCompleteConfigBackup(raw)) return null;
+        const decoded = yield* Schema.decodeUnknown(Schema.parseJson(MagnitudeConfigSchema))(backupText).pipe(
+          Effect.option
+        );
+        if (Option.isNone(decoded)) {
+          yield* Effect.logWarning("Ignored unreadable Magnitude config backup").pipe(
+            Effect.annotateLogs({ backupPath: g.configBackupFile })
+          );
+          return null;
+        }
+        yield* writeConfigTextUnlocked(backupText);
+        yield* Effect.logWarning("Restored Magnitude config from backup after portable seed overwrite").pipe(
+          Effect.annotateLogs({
+            path: g.configFile,
+            backupPath: g.configBackupFile,
+          })
+        );
+        return decoded.value;
+      });
+
     const writeConfigUnlocked = (
       config: MagnitudeConfig
     ): Effect.Effect<void, PlatformError | JsonError> =>
-      writeStructuredFileAtomic(g.configFile, MagnitudeConfigSchema, config, {
-        parseOptions: { onExcessProperty: "preserve" },
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.mapError((error) =>
-          error._tag === "StructuredFileEncodeFailed"
-            ? new SchemaEncodeError({ path: g.configFile, message: error.reason })
-            : error
-        )
-      );
+      Effect.gen(function* () {
+        yield* writeStructuredFileAtomic(g.configFile, MagnitudeConfigSchema, config, {
+          parseOptions: { onExcessProperty: "preserve" },
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.mapError((error) =>
+            error._tag === "StructuredFileEncodeFailed"
+              ? new SchemaEncodeError({ path: g.configFile, message: error.reason })
+              : error
+          )
+        );
+        // Keep the backup aligned with successful writes of user-authored configs.
+        const written = yield* fs.readFileString(g.configFile);
+        yield* refreshCompleteBackupUnlocked(written);
+      });
 
     const corruptBackupPath = (): string => {
       const timestamp = new Date().toISOString().replaceAll(/[-:.]/g, "");
@@ -85,6 +162,9 @@ export function makeConfigStorage(): Effect.Effect<
         }
         if (result._tag === "Malformed") {
           const backupPath = yield* preserveCorruptOriginal(result.originalText);
+          // Prefer a complete backup over writing empty defaults after a zip overwrite that truncated JSON.
+          const restored = yield* restoreFromCompleteBackupUnlocked();
+          if (restored !== null) return restored;
           yield* writeConfigUnlocked(DEFAULT_CONFIG);
           yield* Effect.logWarning("Recovered malformed Magnitude config").pipe(
             Effect.annotateLogs({
@@ -94,6 +174,13 @@ export function makeConfigStorage(): Effect.Effect<
             })
           );
           return DEFAULT_CONFIG;
+        }
+        const raw = parseConfigJsonObject(result.originalText);
+        if (raw !== null && isPortableSeedConfig(raw)) {
+          const restored = yield* restoreFromCompleteBackupUnlocked();
+          if (restored !== null) return restored;
+        } else if (raw !== null && isCompleteConfigBackup(raw)) {
+          yield* refreshCompleteBackupUnlocked(result.originalText);
         }
         const backupPath = result.recovery.recovered && result.recovery.resetRoot
           ? yield* preserveCorruptOriginal(result.originalText)

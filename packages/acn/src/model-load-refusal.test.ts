@@ -1,6 +1,7 @@
+import { HttpClient, HttpClientResponse } from "@effect/platform"
 import { Effect, Either, Option, Schema, Stream } from "effect"
 import { expect, it } from "vitest"
-import { IcnClient, IcnInstances } from "@magnitudedev/icn"
+import { IcnClient, IcnInstances, IcnProcess } from "@magnitudedev/icn"
 import { ModelIdSchema, ModelVersionNotRunnable } from "@magnitudedev/acn-protocol"
 import { CustomModelCommands } from "./custom-model-commands"
 import { LocalModels } from "./local-models"
@@ -43,6 +44,9 @@ it("refuses to load a model the engine can't run, with its reasons", async () =>
         }),
       },
     } as never),
+    Effect.provideService(IcnProcess, { clientOptions: { baseUrl: "http://icn.test", headers: {} } } as never),
+    Effect.provideService(HttpClient.HttpClient, HttpClient.make((request) =>
+      Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 200 }))))),
     Effect.provideService(ModelSlotController, {} as never),
     Effect.scoped,
   )

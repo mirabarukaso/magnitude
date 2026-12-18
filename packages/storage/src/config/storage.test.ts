@@ -99,4 +99,77 @@ describe("authored configuration boundary", () => {
       expect((await load()).modelIdleTimeoutMinutes).toEqual(Option.none())
     }
   })
+
+  it("backs up a complete config on load and restores it after a portable seed overwrite", async () => {
+    const paths = makeGlobalStoragePaths(root)
+    const authored = {
+      autoDownloadUpdates: false,
+      appearance: "dark",
+      network: { enabled: false, port: 10200 },
+      futureDomain: { keep: true },
+    }
+    await Bun.write(paths.configFile, JSON.stringify(authored, null, 2))
+
+    const first = await Effect.runPromise(Effect.gen(function* () {
+      const config = yield* makeConfigStorage()
+      return yield* config.load()
+    }).pipe(Effect.provide(dependencies())))
+    expect(first.appearance).toEqual(Option.some("dark"))
+    expect(await Bun.file(paths.configBackupFile).exists()).toBe(true)
+    expect(await Bun.file(paths.configBackupFile).json()).toMatchObject({
+      appearance: "dark",
+      network: { port: 10200 },
+      futureDomain: { keep: true },
+    })
+
+    // Simulate extracting a portable zip over the tree: seed config replaces the file.
+    await Bun.write(paths.configFile, JSON.stringify({ autoDownloadUpdates: false }, null, 2))
+
+    const restored = await Effect.runPromise(Effect.gen(function* () {
+      const config = yield* makeConfigStorage()
+      return yield* config.load()
+    }).pipe(Effect.provide(dependencies())))
+    expect(restored.appearance).toEqual(Option.some("dark"))
+    expect(restored.network).toEqual(Option.some(expect.objectContaining({ port: 10200 })))
+    const written = await Bun.file(paths.configFile).json()
+    expect(written).toMatchObject({
+      appearance: "dark",
+      network: { port: 10200 },
+      futureDomain: { keep: true },
+    })
+  })
+
+  it("does not replace a seed config when no complete backup exists", async () => {
+    const paths = makeGlobalStoragePaths(root)
+    await Bun.write(paths.configFile, JSON.stringify({ autoDownloadUpdates: false }))
+
+    const loaded = await Effect.runPromise(Effect.gen(function* () {
+      const config = yield* makeConfigStorage()
+      return yield* config.load()
+    }).pipe(Effect.provide(dependencies())))
+    expect(loaded.autoDownloadUpdates).toEqual(Option.some(false))
+    expect(await Bun.file(paths.configBackupFile).exists()).toBe(false)
+    expect(await Bun.file(paths.configFile).json()).toEqual({ autoDownloadUpdates: false })
+  })
+
+  it("refreshes the backup on save of a complete config and never backs up a seed write", async () => {
+    const paths = makeGlobalStoragePaths(root)
+    await Effect.runPromise(Effect.gen(function* () {
+      const config = yield* makeConfigStorage()
+      yield* config.save(Schema.decodeUnknownSync(MagnitudeConfigSchema)({
+        appearance: "light",
+        autoDownloadUpdates: false,
+      }))
+    }).pipe(Effect.provide(dependencies())))
+    expect(await Bun.file(paths.configBackupFile).json()).toMatchObject({ appearance: "light" })
+
+    await Effect.runPromise(Effect.gen(function* () {
+      const config = yield* makeConfigStorage()
+      yield* config.save(Schema.decodeUnknownSync(MagnitudeConfigSchema)({
+        autoDownloadUpdates: false,
+      }))
+    }).pipe(Effect.provide(dependencies())))
+    // Seed write must not clobber the complete backup.
+    expect(await Bun.file(paths.configBackupFile).json()).toMatchObject({ appearance: "light" })
+  })
 })

@@ -73,7 +73,8 @@ export const modelCommandNotice = (failure: LocalModelCommandFailure): NoticeCon
         title: "This model doesn’t fit this computer", description: "It needs more memory than this computer can provide. Choose a smaller model.",
       }
       case "prices_pending": return {
-        title: "Still measuring this computer", description: "Wait for measurement to finish, then try loading it again.",
+        title: "Still measuring this computer",
+        description: "Magnitude already tried measuring and loading again. Wait a moment, then try Load once more.",
       }
       case "model_busy": return {
         title: "This model is busy", description: "Wait a moment for the current change to finish, then try again.",

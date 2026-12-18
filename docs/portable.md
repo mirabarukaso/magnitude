@@ -74,12 +74,22 @@ pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -Deep
   cli/current             # one-line version string (not a symlink on Windows)
   .magnitude/
     config.json           # autoDownloadUpdates=false (+ optional modelsDirectory from build)
+    config.backup.json    # runtime: last complete user config (not shipped in the zip)
     engine/               # local Installation (bin, catalog, runtime, installation.json)
     models/               # default empty model dir
   run-portable.cmd        # relocatable: sets MAGNITUDE_HOME from its own folder
 ```
 
 Staging strips host tarballs, absolute `magnitude-home` sidecars, and prior-run residue (`cache` / `logs` / `state` / sqlite). Those runtime dirs appear again after you serve.
+
+### Config overwrite safety
+
+Extracting a new zip over an existing tree replaces `.magnitude/config.json` with the portable seed (`autoDownloadUpdates` / optional `modelsDirectory`). To avoid losing hand-edited settings:
+
+1. Every successful load or save of a **complete** config (any key beyond the portable seed) refreshes `.magnitude/config.backup.json`.
+2. On the next start, if `config.json` looks like that seed **and** `config.backup.json` is present, complete, and readable, Magnitude restores the backup onto `config.json` and continues.
+
+First-run seeds with no backup are left unchanged. Corrupt backups are ignored.
 
 On Windows, **`serve` must go through `magnitude-launcher.exe`** (Job containment). Running `magnitude.exe serve` from the version folder is rejected.
 
@@ -125,6 +135,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
   - Measure also **nudges** the standing hardware measurement job so it can finish in the background before you click Load.
   - **First Load** (cold machine) does the heavy one-time work: wait for hardware figures → compile kernels → optimize → load weights. Later loads skip that wait. Settings shows `Waiting for hardware measurements` then `Compiling kernels` / `Optimizing model` / etc.
   - Changing VRAM/RAM rebuilds assessments → row returns to **Measure**.
+  - **`prices_pending` on Load:** if Load is refused because standing hardware prices are missing or stale, ACN **Measures once automatically and retries Load** in the same request (no extra click). Console: `… hardware prices pending — measuring, then retrying Load`. If Measure or the retry still fails, the usual error is shown.
   - Progress: serve console `[portable] Measure RPC …` / `assess_one …`; hardware nudge logged too. Copy in `.magnitude/logs/inference.log`.
   - `magnitude models assess` still writes `run-model-work` for the whole-library background pool.
 - **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load. Assessed DoesNotFit / Unsupported are still **omitted** from `GET /inference/v1/models`.
@@ -138,7 +149,8 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 Opened by `serve` (embedded app):
 
 - **Models** — local list, Measure/Load/Stop, context / drafter / mmproj / chat-template / thinking controls
-- **Settings** — theme, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
+- **Chat** — branching edit/retry/fork; thinking level only in composer chat settings; model picker shows file names; context-usage ring + stats popover (see [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md))
+- **Settings** — theme, chat font size, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
 - **API** — OpenAI-compatible access hints (Connections renamed for portable)
 
 No Explore page, no Popular on Hugging Face, no Desktop chrome, no Start-with-a-model onboarding.

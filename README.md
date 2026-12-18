@@ -18,9 +18,9 @@ License: [Apache-2.0](LICENSE) (same as upstream).
 ## Download and run
 
 1. From **this fork’s** [GitHub Releases](../../releases) (after a release is published), download the portable zip only — e.g. `magnitude-portable-windows-<version>-windows-x64-msvc.zip`.
-2. Extract into a folder (or over an existing portable tree to upgrade).
+2. Extract into a folder (or over an existing portable tree to upgrade). Overwriting an old tree replaces seed `config.json`; a prior complete config is restored from `config.backup.json` on the next start when needed ([docs/portable.md](docs/portable.md#config-overwrite-safety)).
 3. Run `run-portable.cmd`.
-4. Point Model locations at a local GGUF folder; use **Measure** then **Load**.
+4. Point Model locations at a local GGUF folder; use **Measure** then **Load**. If Load hits missing/stale hardware prices, Measure runs once automatically and Load retries.
 
 Details: [docs/portable-release.md](docs/portable-release.md) · day-to-day layout: [docs/portable.md](docs/portable.md).
 
@@ -72,7 +72,9 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 | Build / clean | Incremental: `scripts/build-portable-cli-windows.ps1`; clean: `scripts/clean-portable-windows.ps1` |
 | Publish artifact | `scripts/build-release-portable-windows.ps1` → `release/dist/magnitude-portable-windows-*.zip` (extract-and-run; host tarballs discarded) |
 | Browser UI | Models + Settings + API (no Explore / HF / Desktop update chrome) |
-| On-demand Measure | **Measure** = fast fit check; first **Load** does hardware measurement + kernel compile (one-time). Speed may use observed decode after first gen. VRAM/RAM change → Measure again. |
+| On-demand Measure | **Measure** = fast fit check; first **Load** does hardware measurement + kernel compile (one-time). Speed may use observed decode after first gen. VRAM/RAM change → Measure again. Load refused with `prices_pending` → auto-Measure once + retry Load |
+| Config overwrite safety | Complete `config.json` mirrored to `config.backup.json`; portable seed overwrite restored from backup on start |
+| Chat branching | Same-chat edit/retry siblings + fork to new chat; context gauge; thinking in chat settings only — `packages/acn/docs/chat-sessions.md` |
 | Local file picks | Projector / chat-template Path choices with browser file picker |
 | OpenAI surface | `/inference/v1` + llama-style `/props`; see `docs/openai-api.md` |
 | Non-HF web search | Exa-style tool search when configured (not Hugging Face) |
