@@ -10,6 +10,7 @@ import {
 import { Cause, DateTime, Effect, Option, Schema } from "effect"
 import {
   chatMessages,
+  type AttachmentId,
   type ChatUserMessage,
   generateSessionId,
   type InferenceModel,
@@ -29,7 +30,10 @@ import {
   chatUploadPreparations,
   chatRequest,
   chatRequestSettings,
+  chatEdit,
+  chatFork,
   chatRetry,
+  chatSelectBranch,
   chatSend,
   chatStartingSettings,
   completeChatSubmission,
@@ -44,9 +48,12 @@ import {
 } from "@magnitudedev/client-common"
 import {
   ArrowUpIcon,
+  CheckIcon,
+  PencilSimpleIcon,
   PlusIcon,
   SquareIcon,
   CircleNotchIcon,
+  XIcon,
 } from "@phosphor-icons/react"
 import { Button } from "./ui/button"
 import { MagnitudeMark } from "./magnitude-mark"
@@ -61,10 +68,14 @@ import {
   stageChatFiles,
 } from "./chat/attachments"
 import { ComposerAlert, composerError } from "./chat/composer-alert"
+import { ChatBranchPager, ChatForkAction } from "./chat/message-actions"
 import { ChatResponse } from "./chat/response"
 import { ChatRequestStatus } from "./chat/activity"
 import { ChatTitle } from "./chat/chat-title"
 import { ModelPicker, type PickerModel } from "./chat/model-picker"
+import { fileNameOf } from "./models/data"
+import { ComposerChatSettings } from "./chat/composer-settings"
+import { ContextGauge } from "./chat/context-gauge"
 import { chatModelsPending, useChatModels } from "./chat/served-models"
 import { ChatSkeleton, ChatTranscriptSkeleton, ModelPickerSkeleton } from "./chat/skeletons"
 import { submitBlocked } from "./chat/submit-blocked"
@@ -103,11 +114,17 @@ function ChatView({
   const clearStart = useAtomSet(client.Chat.StartChat)
   const clearSend = useAtomSet(client.Chat.SendChatMessage)
   const clearRetry = useAtomSet(client.Chat.RetryChatResponse)
+  const clearEdit = useAtomSet(client.Chat.EditChatMessage)
+  const clearSelectBranch = useAtomSet(client.Chat.SelectChatBranch)
+  const clearFork = useAtomSet(client.Chat.ForkChat)
   const clearStop = useAtomSet(client.Chat.StopChatResponse)
   const clearError = () => {
     clearStart(Atom.Reset)
     clearSend(Atom.Reset)
     clearRetry(Atom.Reset)
+    clearEdit(Atom.Reset)
+    clearSelectBranch(Atom.Reset)
+    clearFork(Atom.Reset)
     clearStop(Atom.Reset)
   }
   const draftAtom = chatDraft(id)
@@ -141,8 +158,15 @@ function ChatView({
     Option.getOrUndefined(draft.settings.model ?? transcript.model) ?? preferred
   const modelId = rawModelId ? resolveModelId(rawModelId) : undefined
   const model = models.find((m) => m.id === modelId)
-  // Each model's settings live in Settings → Chat; a chat chooses its model and thinking level, keeping the level
-  // its latest response used until it chooses another.
+  const localModel = model ? localFor(model.id) : undefined
+  const contextLimit = model ? contextLimitFor(model) : undefined
+  const contextMode = localModel?.contextChoice._tag === "Fixed"
+    ? "custom"
+    : contextLimit !== undefined
+      ? "auto-limited"
+      : "auto-native"
+  // Each model's settings (including thinking) live in chat settings; a chat keeps the thinking level
+  // its latest response used until settings or another model change it.
   const continued = Option.isSome(transcript.model) && resolveModelId(transcript.model.value) === modelId
   const settings: ChatRequestSettings = {
     ...(model ? chatStartingSettings(model, saved) : transcript),
@@ -169,12 +193,24 @@ function ChatView({
   const retry = useAtomSet(client.Chat.RetryChatResponse, {
     mode: "promise",
   })
+  const editMessage = useAtomSet(client.Chat.EditChatMessage, { mode: "promise" })
+  const selectBranch = useAtomSet(client.Chat.SelectChatBranch, { mode: "promise" })
+  const forkChat = useAtomSet(client.Chat.ForkChat, { mode: "promise" })
   const stop = useAtomSet(client.Chat.StopChatResponse)
   const startState = useAtomValue(client.Chat.StartChat)
   const sendState = useAtomValue(client.Chat.SendChatMessage)
   const retryState = useAtomValue(client.Chat.RetryChatResponse)
+  const editState = useAtomValue(client.Chat.EditChatMessage)
+  const selectBranchState = useAtomValue(client.Chat.SelectChatBranch)
+  const forkState = useAtomValue(client.Chat.ForkChat)
   const stopState = useAtomValue(client.Chat.StopChatResponse)
-  const pending = startState.waiting || sendState.waiting || retryState.waiting
+  const pending =
+    startState.waiting ||
+    sendState.waiting ||
+    retryState.waiting ||
+    editState.waiting ||
+    selectBranchState.waiting ||
+    forkState.waiting
   const active = Option.getOrUndefined(runningResponse(messages))
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -228,6 +264,13 @@ function ChatView({
   }, [])
   const [notice, setNotice] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [editingId, setEditingId] = useState<MessageId | null>(null)
+  const [editingText, setEditingText] = useState("")
+  const transcriptBusy = !!active || pending
+  const branchAttachmentIds = (message: ChatUserMessage): ReadonlyArray<AttachmentId> =>
+    message.attachments.map((attachment) =>
+      attachment._tag === "image" ? attachment.image.id : attachment.id,
+    )
   const last = messages.at(-1)
   const lastAssistant = last?._tag === "assistant" ? last : undefined
   const composerText = chatComposerText(draft, lastAssistant)
@@ -344,9 +387,70 @@ function ChatView({
       /* The mutation's typed failure is rendered below; the draft stays intact. */
     }
   }
+  const submitEdit = async (of: MessageId, text: string, retained: ReadonlyArray<AttachmentId>) => {
+    if (!id) return
+    const ready = Option.filter(
+      request,
+      () =>
+        !active &&
+        !pending &&
+        settingsValid &&
+        model !== undefined &&
+        chat !== null &&
+        (text.trim() !== "" || retained.length > 0),
+    )
+    if (Option.isNone(ready)) {
+      Option.match(
+        submitBlocked({
+          chosen: modelId !== undefined,
+          available: model !== undefined,
+          settingsValid,
+          servable: models.length > 0,
+        }),
+        { onNone: () => undefined, onSome: setNotice },
+      )
+      return
+    }
+    follow.current = true
+    try {
+      const payload = Effect.runSync(chatEdit(id, of, text, ready.value, [], retained))
+      await editMessage(payload)
+      const latest = registry.get(draftAtom)
+      setDraft(
+        completeChatSubmission(latest, text, payload.responseId, true, []),
+      )
+      setEditingId(null)
+      setEditingText("")
+      input.current?.focus()
+    } catch {
+      /* failure shown below */
+    }
+  }
+  const selectBranchTip = async (nodeId: MessageId) => {
+    if (!id) return
+    try {
+      await selectBranch(Effect.runSync(chatSelectBranch(id, nodeId)))
+    } catch {
+      /* failure shown below */
+    }
+  }
+  const forkThrough = async (through: MessageId) => {
+    if (!id) return
+    try {
+      const payload = Effect.runSync(chatFork(id, through))
+      await forkChat(payload)
+      if (registry.get(selectedChat) === id) select(payload.forkId)
+    } catch {
+      /* failure shown below */
+    }
+  }
   // Settings and models often fail for the same reason, such as the service being down; one line says it once, and
   // not again when the chat that couldn't open already says it.
-  const error = composerError(pending, [startState, sendState, retryState, stopState, savedResult, modelResult], errorText(watched))
+  const error = composerError(
+    pending,
+  [startState, sendState, retryState, editState, selectBranchState, forkState, stopState, savedResult, modelResult],
+    errorText(watched),
+  )
   const shownAlert = notice ?? error
   const pickerNote = (m: InferenceModel) => {
     const limit = contextLimitFor(m)
@@ -363,6 +467,7 @@ function ChatView({
       context: contextFor(m),
       loaded: found !== undefined && Option.exists(localModelResidency(found), (r) => r._tag === "Ready"),
       note: pickerNote(m),
+      fileName: found ? fileNameOf(found) : null,
     }
   })
   if (chatModelsPending({ servable: modelResult, local, defaults: savedResult, models, settled: modelsSettled.current })) {
@@ -416,13 +521,96 @@ function ChatView({
                       {id && message.attachments.length > 0 && (
                         <MessageAttachments chatId={id} attachments={message.attachments} notify={setNotice} />
                       )}
-                      {message.text.length > 0 && (
-                        <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl bg-slate-150 px-4 py-3 text-sm leading-6 dark:bg-slate-800">
-                          {message.text}
+                      {editingId === message.id ? (
+                        <div className="flex w-full min-w-[min(100%,20rem)] flex-col gap-2 rounded-2xl border border-slate-300 bg-white p-3 dark:border-slate-600 dark:bg-slate-850">
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            maxLength={MESSAGE_CHARS}
+                            aria-label="Edit message"
+                            value={editingText}
+                            onChange={(e) => setEditingText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault()
+                                setEditingId(null)
+                                setEditingText("")
+                              }
+                            }}
+                            className="block max-h-[40vh] min-h-14 w-full resize-none bg-transparent [field-sizing:content] text-sm leading-6 outline-none"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setEditingId(null)
+                                setEditingText("")
+                              }}
+                            >
+                              <XIcon />
+                              Cancel
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={
+                                transcriptBusy ||
+                                (editingText.trim() === "" && message.attachments.length === 0)
+                              }
+                              onClick={() =>
+                                void submitEdit(
+                                  message.id,
+                                  editingText,
+                                  branchAttachmentIds(message),
+                                )
+                              }
+                            >
+                              <CheckIcon />
+                              Save
+                            </Button>
+                          </div>
                         </div>
+                      ) : (
+                        message.text.length > 0 && (
+                          <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl bg-slate-150 px-4 py-3 text-sm leading-6 dark:bg-slate-800">
+                            {message.text}
+                          </div>
+                        )
                       )}
                       <span className="chat-message-actions -mt-1">
-                        {message.text.length > 0 && <CopyText text={message.text} label="Copy message" notify={setNotice} />}
+                        {editingId !== message.id && message.text.length > 0 && (
+                          <CopyText text={message.text} label="Copy message" notify={setNotice} />
+                        )}
+                        {editingId !== message.id && id && (
+                          <button
+                            type="button"
+                            className="chat-message-action"
+                            aria-label="Edit message"
+                            title="Edit message"
+                            disabled={transcriptBusy}
+                            onClick={() => {
+                              setEditingId(message.id)
+                              setEditingText(message.text)
+                            }}
+                          >
+                            <PencilSimpleIcon />
+                          </button>
+                        )}
+                        {id && editingId !== message.id && (
+                          <ChatForkAction
+                            onFork={() => void forkThrough(message.id)}
+                            disabled={transcriptBusy}
+                          />
+                        )}
+                        {id && editingId !== message.id && (
+                          <ChatBranchPager
+                            branch={message.branch}
+                            select={(nodeId) => void selectBranchTip(nodeId)}
+                            disabled={transcriptBusy}
+                          />
+                        )}
                         <SentAt time={DateTime.toEpochMillis(message.time)} />
                       </span>
                     </div>
@@ -439,6 +627,9 @@ function ChatView({
                         const asked = messages[index - 1]
                         startNewChat(asked?._tag === "user" ? { asked, responseId: message.id } : undefined)
                       }}
+                      fork={id ? () => void forkThrough(message.id) : undefined}
+                      selectBranch={id ? (nodeId) => void selectBranchTip(nodeId) : undefined}
+                      actionsDisabled={transcriptBusy}
                       notify={setNotice}
                     />
                   )
@@ -555,22 +746,41 @@ function ChatView({
                 className="block max-h-[40vh] min-h-14 w-full resize-none bg-transparent [field-sizing:content] px-1 py-1 text-sm leading-6 outline-none dark:placeholder:text-slate-500"
               />
               <div className="mt-3 flex items-end justify-between gap-2">
-                <div className="flex shrink-0 items-center">
+                <div className="flex shrink-0 items-center gap-1">
                   <AddAttachmentMenu onFiles={(files) => void addFiles(files)} input={input} disabled={pending} />
+                  {model && !loadingConversation && (
+                    <ContextGauge
+                      messages={messages}
+                      live={active && chat ? liveResponse(chat, active) : Option.none()}
+                      context={contextFor(model)}
+                    />
+                  )}
                 </div>
                 <div className="flex min-w-0 items-center justify-end gap-2">
                   {loadingConversation ? (
                     <ModelPickerSkeleton />
                   ) : (
+                    <>
+                    {model && (
+                      <ComposerChatSettings
+                        model={model}
+                        saved={saved}
+                        context={contextFor(model)}
+                        contextLimit={contextLimit}
+                        contextMode={contextMode}
+                        onOpenModels={() => navigate("models")}
+                        onLivePatch={patch}
+                      />
+                    )}
                     <ModelPicker
                       models={pickerModels}
                       model={model}
                       name={model ? nameOf(model) : modelId ? "Model unavailable" : "Select model"}
                       selected={settings.reasoningEffort}
                       onModel={(m) => patch({ model: Option.some(ServingModelId.make(m.id)), reasoningEffort: chatStartingSettings(m, saved).reasoningEffort })}
-                      onEffort={(next) => patch({ reasoningEffort: Option.some(next) })}
                       onManage={() => navigate("models")}
                     />
+                    </>
                   )}
                   {active ? (
                     <Button

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react"
 import { Option } from "effect"
 import { Popover } from "@base-ui/react/popover"
-import type { InferenceModel, ReasoningEffort, ResponseReasoningEffort } from "@magnitudedev/sdk"
+import type { InferenceModel, ResponseReasoningEffort } from "@magnitudedev/sdk"
 import { reasoningEffortFor, reasoningLevels } from "@magnitudedev/client-common"
 import { CheckIcon, MagnifyingGlassIcon } from "@phosphor-icons/react"
 import { Input } from "../ui/input"
@@ -16,6 +16,8 @@ export interface PickerModel {
   /** Whether the model is loaded here now, so a chat on it starts without swapping models. */
   readonly loaded: boolean
   readonly note: string | null
+  /** GGUF / primary file name when known, to tell apart same-named models. */
+  readonly fileName: string | null
 }
 
 const byName = (a: PickerModel, b: PickerModel) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
@@ -31,6 +33,10 @@ export const matchesModelSearch = (name: string, search: string): boolean => {
   const haystack = name.toLowerCase()
   return search.trim().toLowerCase().split(/\s+/).every(word => haystack.includes(word))
 }
+
+/** Name plus file name, so search can disambiguate same-named models. */
+export const pickerSearchText = (entry: PickerModel): string =>
+  entry.fileName ? `${entry.name} ${entry.fileName}` : entry.name
 
 /** Up and Down through a picker's model rows, wrapping at either end; from outside the rows, both start at the top. */
 export const stepModelRows = (event: KeyboardEvent<HTMLElement>, list: HTMLElement | null) => {
@@ -78,32 +84,29 @@ export function ModelPickerOption({ entry, current, onSelect }: {
   onSelect: (model: InferenceModel) => void
 }) {
   return <button type="button" role="option" aria-selected={current} data-model-id={entry.model.id}
-    onClick={() => onSelect(entry.model)}
-    onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onSelect(entry.model) } }}>
-    <span className="chat-popover-row">
-      <NamedLogo name={entry.model.name} lab={labForName(entry.model.name)} className="size-3 shrink-0" />
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        <span className="min-w-0 truncate">{entry.name}</span>
-        {entry.loaded && <span className="model-picker-loaded"><span aria-hidden="true" className="model-picker-loaded-dot" />Loaded</span>}
-      </span>
+    className="model-picker-row" onClick={() => onSelect(entry.model)}>
+    <span className="flex min-w-0 items-center gap-2">
+      <NamedLogo name={entry.model.name} lab={labForName(entry.model.name)} className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{entry.name}</span>
+      {entry.loaded && <span className="model-picker-loaded">Loaded</span>}
       <span className="shrink-0 text-xs text-slate-400">{contextLabel(entry.context)}</span>
       <span className="flex size-4 shrink-0 items-center justify-center">{current && <CheckIcon className="size-3.5" />}</span>
     </span>
     {entry.note && <span className="model-picker-row-note">{entry.note}</span>}
+    {entry.fileName && <span className="model-picker-row-file" title={entry.fileName}>{entry.fileName}</span>}
   </button>
 }
 
 /**
- * The composer's model and thinking control: one pill naming the model and its thinking level, opening a popover
- * with the thinking levels on top and the models below. Choosing a model selects it and closes the popover.
+ * The composer's model control: one pill naming the model (and its current thinking level as a hint).
+ * Thinking is changed in chat settings, not here.
  */
-export function ModelPicker({ models, model, name, selected, onModel, onEffort, onManage }: {
+export function ModelPicker({ models, model, name, selected, onModel, onManage }: {
   models: readonly PickerModel[]
   model: InferenceModel | undefined
   name: string
   selected: Option.Option<ResponseReasoningEffort>
   onModel: (model: InferenceModel) => void
-  onEffort: (effort: ReasoningEffort) => void
   onManage: () => void
 }) {
   const [open, setOpen] = useState(false)
@@ -112,7 +115,7 @@ export function ModelPicker({ models, model, name, selected, onModel, onEffort, 
   const list = useRef<HTMLDivElement>(null)
   const searchBox = useRef<HTMLInputElement>(null)
   const ordered = sortPickerModels(models)
-  const shown = ordered.filter(entry => matchesModelSearch(entry.name, search))
+  const shown = ordered.filter(entry => matchesModelSearch(pickerSearchText(entry), search))
   const order = ordered.map(entry => entry.model.id).join("\0")
   const committedOrder = useRef(order)
   // The model row that has focus. Reordering a focused button via DOM moves can drop focus in browsers; focus follows
@@ -131,28 +134,15 @@ export function ModelPicker({ models, model, name, selected, onModel, onEffort, 
     if (row) row.focus()
     else focused.current = null
   }, [open, order])
-  const levels = reasoningLevels(model)
-  const effort = Option.getOrUndefined(reasoningEffortFor(model, selected))
   const suffix = thinkingSuffix(model, selected)
-  const step = (by: number) => {
-    const index = levels.findIndex(level => level.value === effort)
-    const next = levels[Math.min(levels.length - 1, Math.max(0, index + by))]
-    if (next && next.value !== effort) onEffort(next.value)
-  }
   const pick = (picked: InferenceModel) => { onModel(picked); setOpen(false); setSearch("") }
-  // Left and Right step the thinking level, except in a search box with text in it, where they move the caret.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      if (event.target === searchBox.current && search !== "") return
-      event.preventDefault()
-      step(event.key === "ArrowLeft" ? -1 : 1)
-      return
-    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") stepModelRows(event, list.current)
   }
+  const triggerLabel = suffix ? `Model: ${name}, ${suffix}` : `Model: ${name}`
   return <Popover.Root open={open} onOpenChange={next => { setOpen(next); if (!next) setSearch("") }}>
-    <Popover.Trigger disabled={models.length === 0} aria-label={`Model and thinking: ${name}${suffix ? `, ${suffix}` : ""}`}
-      className="model-picker-trigger">
+    <Popover.Trigger disabled={models.length === 0} aria-label={triggerLabel}
+      className="model-picker-trigger min-w-0">
       {model && <NamedLogo name={model.name} lab={labForName(model.name)} className="size-3 shrink-0" />}
       <span className="truncate">{name}</span>
       {suffix && <span className="shrink-0 text-slate-400 dark:text-slate-500">{suffix}</span>}
@@ -160,13 +150,6 @@ export function ModelPicker({ models, model, name, selected, onModel, onEffort, 
     <Popover.Portal>
       <Popover.Positioner side="top" align="end" sideOffset={6} className="isolate z-50">
         <Popover.Popup ref={popup} initialFocus={popup} className="chat-popover w-[25rem] max-w-[calc(100vw-2rem)]" onKeyDown={onKeyDown}>
-          {levels.length > 0 && <div className="model-picker-thinking">
-            <span>Thinking</span>
-            <div role="radiogroup" aria-label="Thinking level" className="model-picker-levels">
-              {levels.map(level => <button key={level.value} type="button" role="radio" aria-checked={level.value === effort}
-                onClick={() => onEffort(level.value)}>{level.label}</button>)}
-            </div>
-          </div>}
           <ModelSearch inputRef={searchBox} value={search} onChange={setSearch} onPickFirst={() => { if (shown[0]) pick(shown[0].model) }} />
           <div ref={list} role="listbox" aria-label="Model" className="chat-popover-list"
             onFocus={event => { focused.current = event.target.dataset.modelId ?? null }}

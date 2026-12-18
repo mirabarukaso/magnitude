@@ -6,11 +6,15 @@ import {
   type ChatAssistantMessage,
   type ChatAttachment,
   type ChatAttachmentContent,
+  type ChatEditPayload,
+  type ChatForkPayload,
   type ChatMessagePayload,
   type ChatMessage,
   type ChatRetryPayload,
+  type ChatSelectPayload,
   type ChatUserMessage,
   generateMessageId,
+  generateSessionId,
   latestResponse,
   MAX_FILE_UPLOAD_BYTES,
   MAX_IMAGE_FILE_UPLOAD_BYTES,
@@ -152,13 +156,51 @@ export const chatSend = (
     ...request,
   }))
 
-/** Requests a new response in place of the latest one. */
+/** Requests a sibling regeneration for an assistant on the active path. */
 export const chatRetry = (
   chatId: SessionId,
   replaces: MessageId,
   request: ChatRequest
 ): Effect.Effect<ChatRetryPayload> =>
   Effect.map(generateMessageId, (responseId) => ({ chatId, responseId, replaces, ...request }))
+
+/** Edits a user message into a sibling branch and regenerates from there. */
+export const chatEdit = (
+  chatId: SessionId,
+  of: MessageId,
+  text: string,
+  request: ChatRequest,
+  uploads: ReadonlyArray<RawMessageUpload> = [],
+  retained: ReadonlyArray<AttachmentId> = [],
+): Effect.Effect<ChatEditPayload> =>
+  Effect.map(Effect.all([generateMessageId, generateMessageId]), ([messageId, responseId]) => ({
+    chatId,
+    messageId,
+    of,
+    responseId,
+    text,
+    uploads,
+    retained,
+    ...request,
+  }))
+
+/** Selects a tree node as the current branch tip. */
+export const chatSelectBranch = (
+  chatId: SessionId,
+  nodeId: MessageId,
+): Effect.Effect<ChatSelectPayload> =>
+  Effect.map(generateMessageId, (selectionId) => ({ chatId, selectionId, nodeId }))
+
+/** Forks the active path through `through` into a new chat. */
+export const chatFork = (
+  chatId: SessionId,
+  through?: MessageId,
+): Effect.Effect<ChatForkPayload> =>
+  Effect.map(generateSessionId, (forkId) => ({
+    chatId,
+    forkId,
+    through: through === undefined ? Option.none() : Option.some(through),
+  }))
 
 export const completeChatSubmission = (
   draft: ChatDraft,

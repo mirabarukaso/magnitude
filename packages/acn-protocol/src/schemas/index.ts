@@ -19,6 +19,7 @@ export * from "./remote-access"
 
 export * from "./chat"
 export * from "./chat-message"
+export * from "./session-event"
 export * from "./identifier"
 export * from "./model-ids"
 export {

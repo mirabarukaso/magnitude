@@ -14,9 +14,9 @@ import {
 import { ServingModelId } from "./serving-usage"
 import { engineFailureSentence } from "./engine-failure"
 
-// A chat's transcript as folded from its session's log (spec section 4), and its running response's
-// live state. These shapes are derived: a change to them is a change to the fold, never to stored
-// events.
+// A chat's active path as folded from its session's log (packages/acn/docs/chat-sessions.md §Tree),
+// and its running response's live state. These shapes are derived: a change to them is a change to
+// the fold, never to stored events.
 
 const span = Schema.Struct({ started: Millis, ended: Millis })
 
@@ -38,11 +38,22 @@ export const appendOutput = (
     : Arr.append(content, part)
 }
 
+/**
+ * Sibling position on the active path. Omitted when the message has only one sibling (linear chats
+ * stay structurally unchanged).
+ */
+export const MessageBranch = Schema.Struct({
+  index: Schema.NonNegativeInt,
+  siblings: Schema.NonEmptyArray(MessageId),
+})
+export type MessageBranch = typeof MessageBranch.Type
+
 export const ChatUserMessage = tagged("user", {
   id: MessageId,
   text: Schema.String,
   attachments: Schema.optionalWith(Schema.Array(ChatAttachment), { default: () => [] }),
   time: Millis,
+  branch: optional(MessageBranch),
 })
 export type ChatUserMessage = typeof ChatUserMessage.Type
 
@@ -55,7 +66,7 @@ export const ChatResponseEnd = Schema.Struct({
 })
 export type ChatResponseEnd = typeof ChatResponseEnd.Type
 
-/** The latest attempt of a response, as requested and as it ran. */
+/** A response on the active path, as requested and as it ran. */
 export const ChatAssistantMessage = tagged("assistant", {
   id: MessageId,
   model: ServingModelId,
@@ -65,6 +76,7 @@ export const ChatAssistantMessage = tagged("assistant", {
   content: Schema.Array(ChatContentPart),
   /** Absent while the response runs. */
   end: optional(ChatResponseEnd),
+  branch: optional(MessageBranch),
 })
 export type ChatAssistantMessage = typeof ChatAssistantMessage.Type
 

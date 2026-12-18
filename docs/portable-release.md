@@ -102,10 +102,12 @@ Paste the hash into the Release notes.
 
 ### Smoke before publish
 
-- `run-portable.cmd` starts; UI opens (Models / Settings / API).
+- `run-portable.cmd` starts; UI opens (Models / Settings / API / Chat).
 - Add a local model folder; row lists without Hub/Explore.
 - **Measure** → **Load**; Context dialog loads; Drafter lists built-in / on-disk only (no Hugging Face paste copy).
-- One chat or `POST /inference/v1/chat/completions` against a loaded model.
+- Optional: with standing prices cleared, click **Load** and confirm auto-Measure + retry (console note about `prices pending`).
+- One chat: send a turn; context gauge opens; Edit / Retry sibling pager and Fork work.
+- Overwrite-upgrade path: with a customized `.magnitude/config.json` and a prior `config.backup.json`, replace `config.json` with the portable seed and restart — config should restore from backup.
 - Confirm no unexpected outbound (no HF Hub; OTLP only if you pointed a loopback collector).
 
 ### Do not ship

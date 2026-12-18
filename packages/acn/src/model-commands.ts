@@ -21,6 +21,10 @@ import { isPortableRuntime } from "./portable"
 export const isGpuMemoryShortageFailure = (failure: LocalModelMutationFailed): boolean =>
   failure.code === "memory_shortage" && /GPU memory|VRAM/i.test(failure.message)
 
+/** Load refused because standing hardware prices are missing or stale — Measure then retry. */
+export const isPricesPendingFailure = (failure: LocalModelMutationFailed): boolean =>
+  failure.code === "prices_pending"
+
 const mutationFromInstanceFailure = (failure: ModelInstanceFailure): LocalModelMutationFailed =>
   new LocalModelMutationFailed({
     code: failure.code,
@@ -34,6 +38,12 @@ export const shouldShedDrafterForVram = (
   drafterChoice: { readonly _tag: string } | undefined,
 ): boolean => portable && drafterChoice !== undefined && drafterChoice._tag !== "None"
 
+const writeLoadNote = (message: string) => {
+  if (typeof process !== "undefined" && typeof process.stderr?.write === "function") {
+    process.stderr.write(message)
+  }
+}
+
 /** Unified model lifecycle commands across all local and Explore models. */
 export interface ModelCommandsApi {
   readonly sync: (
@@ -45,7 +55,9 @@ export interface ModelCommandsApi {
   readonly cancelSync: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError>
   readonly acknowledgeSyncFailure: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError>
   readonly remove: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError>
-  readonly loadModel: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError | ModelVersionNotRunnable>
+  readonly loadModel: (
+    modelId: ModelId,
+  ) => Effect.Effect<{}, LocalInferenceError | ModelVersionNotRunnable, IcnProcess | HttpClient.HttpClient>
   readonly assessModel: (modelId: ModelId) => Effect.Effect<{}, LocalInferenceError, IcnProcess | HttpClient.HttpClient>
   readonly stopModel: (modelId: ModelId) => Effect.Effect<{ readonly stopped: boolean }, LocalInferenceError>
   readonly stopActiveModel: Effect.Effect<{}, LocalInferenceError>
@@ -197,6 +209,41 @@ export const ModelCommandsLive: Layer.Layer<
     return { stopped: instance !== undefined || cancelledDemand }
   }).pipe(Effect.mapError((cause) => modelCommandFailure("stop", cause)))
 
+  /** POST /model-assessments/assess and wait for Measure to finish (shared by Assess and Load retry). */
+  const assessOnce = (id: ModelId) => Effect.gen(function* () {
+    const icnProcess = yield* IcnProcess
+    const http = yield* HttpClient.HttpClient
+    const headers = icnProcess.clientOptions.headers ?? {}
+    const url = `${icnProcess.clientOptions.baseUrl}/api/v1/model-assessments/assess`
+    const prepared = yield* HttpClientRequest.post(url).pipe(
+      HttpClientRequest.setHeaders(headers),
+      HttpClientRequest.bodyJson({ modelId: id }),
+      Effect.mapError((cause) => new LocalModelMutationFailed({
+        code: "assessment_failed",
+        message: cause instanceof Error ? cause.message : String(cause),
+        retryable: false,
+      })),
+    )
+    const response = yield* http.execute(prepared).pipe(
+      Effect.mapError((cause) => new LocalModelMutationFailed({
+        code: "assessment_failed",
+        message: cause instanceof Error ? cause.message : String(cause),
+        retryable: true,
+      })),
+    )
+    if (response.status < 200 || response.status >= 300) {
+      const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+      return yield* Effect.fail(new LocalModelMutationFailed({
+        code: "assessment_failed",
+        message: body.length > 0
+          ? `Measure failed for ${id} (HTTP ${response.status}): ${body}`
+          : `Measure failed for ${id} (HTTP ${response.status}).`,
+        retryable: response.status >= 500,
+      }))
+    }
+    return {}
+  })
+
   return ModelCommands.of({
     sync: (modelId, context) => canonical(modelId).pipe(Effect.flatMap((id) => custom.sync(id, context))),
     downloadPart: (modelId, part) => canonical(modelId).pipe(Effect.flatMap((id) => custom.downloadPart(id, part))),
@@ -205,6 +252,10 @@ export const ModelCommandsLive: Layer.Layer<
     remove: (modelId) => canonical(modelId).pipe(
       Effect.flatMap((id) => stopModel(id).pipe(Effect.zipRight(custom.remove(id)))),
     ),
+    assessModel: (modelId) => canonical(modelId).pipe(
+      Effect.flatMap(onThisComputer),
+      Effect.flatMap((id) => assessOnce(id)),
+    ),
     loadModel: (modelId) => canonical(modelId).pipe(
       Effect.flatMap(runnable),
       Effect.flatMap((id) => Effect.gen(function* () {
@@ -212,7 +263,16 @@ export const ModelCommandsLive: Layer.Layer<
         const model = (yield* localModels.state).models.find((entry) => entry.modelId === id)
         const shedEligible = shouldShedDrafterForVram(portable, model?.drafterChoice)
 
-        const first = yield* requestLoad(id).pipe(Effect.either)
+        let first = yield* requestLoad(id).pipe(Effect.either)
+        // Standing prices missing/stale: Measure once, then retry Load so the user need not click Measure by hand.
+        if (first._tag === "Left") {
+          const refusal = modelCommandFailure("load", first.left)
+          if (isPricesPendingFailure(refusal)) {
+            writeLoadNote(`${id}: hardware prices pending — measuring, then retrying Load\n`)
+            yield* assessOnce(id)
+            first = yield* requestLoad(id).pipe(Effect.either)
+          }
+        }
         // Warm Load normally returns at Loading. When portable + Drafter/MTP may need shedding,
         // wait for Ready/Failed so a later VRAM refusal is visible to this path.
         const shortage = first._tag === "Left"
@@ -230,9 +290,7 @@ export const ModelCommandsLive: Layer.Layer<
         yield* custom.setModelDrafter(id, { _tag: "None" }).pipe(
           Effect.mapError((cause) => cause instanceof LocalModelMutationFailed ? cause : shortage),
         )
-        if (typeof process !== "undefined" && typeof process.stderr?.write === "function") {
-          process.stderr.write(`[portable] ${id}: not enough VRAM for Drafter/MTP — turned Drafter off and retrying Load\n`)
-        }
+        writeLoadNote(`[portable] ${id}: not enough VRAM for Drafter/MTP — turned Drafter off and retrying Load\n`)
         yield* requestLoad(id).pipe(Effect.mapError((cause) => modelCommandFailure("load", cause)))
         const retry = yield* readyOrFailed(id)
         if (retry._tag === "Failed") return yield* Effect.fail(retry.failure)
@@ -242,42 +300,6 @@ export const ModelCommandsLive: Layer.Layer<
           message: "Loaded without speculative decoding — not enough GPU memory (VRAM) for the drafter. Drafter was turned off.",
           retryable: false,
         }))
-      })),
-    ),
-    assessModel: (modelId) => canonical(modelId).pipe(
-      Effect.flatMap(onThisComputer),
-      Effect.flatMap((id) => Effect.gen(function* () {
-        const icnProcess = yield* IcnProcess
-        const http = yield* HttpClient.HttpClient
-        const headers = icnProcess.clientOptions.headers ?? {}
-        const url = `${icnProcess.clientOptions.baseUrl}/api/v1/model-assessments/assess`
-        const prepared = yield* HttpClientRequest.post(url).pipe(
-          HttpClientRequest.setHeaders(headers),
-          HttpClientRequest.bodyJson({ modelId: id }),
-          Effect.mapError((cause) => new LocalModelMutationFailed({
-            code: "assessment_failed",
-            message: cause instanceof Error ? cause.message : String(cause),
-            retryable: false,
-          })),
-        )
-        const response = yield* http.execute(prepared).pipe(
-          Effect.mapError((cause) => new LocalModelMutationFailed({
-            code: "assessment_failed",
-            message: cause instanceof Error ? cause.message : String(cause),
-            retryable: true,
-          })),
-        )
-        if (response.status < 200 || response.status >= 300) {
-          const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
-          return yield* Effect.fail(new LocalModelMutationFailed({
-            code: "assessment_failed",
-            message: body.length > 0
-              ? `Measure failed for ${id} (HTTP ${response.status}): ${body}`
-              : `Measure failed for ${id} (HTTP ${response.status}).`,
-            retryable: response.status >= 500,
-          }))
-        }
-        return {}
       })),
     ),
     stopModel: (modelId) => canonical(modelId).pipe(Effect.flatMap(onThisComputer), Effect.flatMap(stopModel)),

@@ -1,13 +1,17 @@
 import { DateTime, Effect, Either, HashMap, Option } from "effect"
 import type { ProjectionReader, ProjectionReadError, Transaction } from "@magnitudedev/event-engine"
 import {
+  type BranchParent,
+  type BranchSelected,
   type ChatAttachment,
   ChatBusy,
+  type ChatEditPayload,
+  type ChatMessage,
   type ChatMessagePayload,
   ChatNotFound,
   type ChatRetryPayload,
+  type ChatSelectPayload,
   type ChatStopPayload,
-  type ChatMessage,
   InvalidChatRequest,
   latestResponse,
   runningResponse,
@@ -16,12 +20,12 @@ import {
   type ResponseStarted,
   type SessionEvent,
 } from "@magnitudedev/acn-protocol"
-import { Seen, type SeenId, type SeenState, Transcript } from "./folds"
+import { Seen, type SeenId, type SeenState, Transcript, activeTranscript, type ChatTree } from "./folds"
 import { Generation } from "./generation"
 
-// The chat commands (spec section 5), as transaction bodies: each reads settled state, decides, and
-// emits in one step under the engine's acceptance lock. A rejection commits nothing, and a command
-// that already took effect, replayed, does nothing.
+// The chat commands (packages/acn/docs/chat-sessions.md §Commands), as transaction bodies: each reads
+// settled state, decides, and emits in one step under the engine's acceptance lock. A rejection
+// commits nothing, and a command that already took effect, replayed, does nothing.
 
 type Decision<Rejection> = Transaction<SessionEvent, Either.Either<void, Rejection>>
 
@@ -31,11 +35,12 @@ const reject = <Rejection>(rejection: Rejection): Decision<Rejection> => ({ even
 /**
  * The state a command decides on: whether its session exists, and the session's settled folds. A
  * session exists once its log holds anything; a log begins with its first message, so it does
- * exactly when its transcript holds a message.
+ * exactly when its tree holds a node.
  */
 export interface States {
   readonly exists: boolean
   readonly seen: SeenState
+  readonly tree: ChatTree
   readonly transcript: ReadonlyArray<ChatMessage>
 }
 
@@ -44,10 +49,11 @@ export type Command<Rejection> = (read: ProjectionReader) => Effect.Effect<Decis
 
 /** Reads what commands decide on. */
 export const states = (read: ProjectionReader): Effect.Effect<States, ProjectionReadError> =>
-  Effect.map(Effect.all({ seen: read.get(Seen), transcript: read.get(Transcript) }), ({ seen, transcript }) => ({
-    exists: transcript.length > 0,
+  Effect.map(Effect.all({ seen: read.get(Seen), tree: read.get(Transcript) }), ({ seen, tree }) => ({
+    exists: Option.isSome(tree.current),
     seen,
-    transcript,
+    tree,
+    transcript: activeTranscript(tree),
   }))
 
 const decided = <Rejection>(decide: (states: States, time: DateTime.Utc) => Decision<Rejection>): Command<Rejection> =>
@@ -73,7 +79,10 @@ const sendUse = (states: States, input: ChatMessagePayload): Use =>
     ? "unused"
     : "in_use"
 
-/** A retry is replayed only when its response answers the message of the response it replaces. */
+/**
+ * A retry is replayed when its response answers the same user message as the assistant it stood
+ * beside (`replaces` still names that assistant for the client payload).
+ */
 const retryUse = (states: States, input: ChatRetryPayload): Use =>
   Option.isNone(named(states, input.responseId))
     ? "unused"
@@ -89,30 +98,72 @@ const startUse = (states: States, input: ChatMessagePayload): Use =>
     ? "replayed"
     : "in_use"
 
+/** An edit is replayed when its new message and response are already linked. */
+const editUse = (states: States, input: ChatEditPayload): Use =>
+  Option.contains(answered(states, input.responseId), input.messageId)
+    ? "replayed"
+    : Option.isNone(named(states, input.messageId)) && Option.isNone(named(states, input.responseId))
+    ? "unused"
+    : "in_use"
+
+/** A select is replayed when its selection id was already recorded. */
+const selectUse = (states: States, input: ChatSelectPayload): Use =>
+  Option.exists(named(states, input.selectionId), (used) => used._tag === "selection")
+    ? "replayed"
+    : Option.isNone(named(states, input.selectionId))
+    ? "unused"
+    : "in_use"
+
+const pathIndex = (transcript: ReadonlyArray<ChatMessage>, id: MessageId): number =>
+  transcript.findIndex((message) => message.id === id)
+
+const onPath = (transcript: ReadonlyArray<ChatMessage>, id: MessageId): boolean =>
+  pathIndex(transcript, id) >= 0
+
+const parentOfEdited = (tree: ChatTree, of: MessageId): Option.Option<BranchParent> => {
+  const node = HashMap.get(tree.nodes, of)
+  if (Option.isNone(node)) return Option.none()
+  return Option.match(node.value.parent, {
+    onNone: () => Option.some({ _tag: "root" as const }),
+    onSome: (id) => Option.some({ _tag: "message" as const, id }),
+  })
+}
+
 const messageSent = (
-  input: ChatMessagePayload,
+  input: { readonly messageId: MessageId; readonly text: string },
   attachments: ReadonlyArray<ChatAttachment>,
   time: DateTime.Utc,
+  parent: Option.Option<BranchParent> = Option.none(),
 ): MessageSent => ({
   _tag: "message_sent",
   time,
   messageId: input.messageId,
   text: input.text,
   attachments,
+  parent,
 })
 
 const responseStarted = (
-  input: ChatMessagePayload | ChatRetryPayload,
+  input: { readonly responseId: MessageId; readonly model: ResponseStarted["model"]; readonly reasoningEffort: ResponseStarted["reasoningEffort"]; readonly settings: ResponseStarted["settings"] },
   replaces: Option.Option<MessageId>,
-  time: DateTime.Utc
+  time: DateTime.Utc,
+  parent: Option.Option<BranchParent> = Option.none(),
 ): ResponseStarted => ({
   _tag: "response_started",
   time,
   responseId: input.responseId,
   replaces,
+  parent,
   model: input.model,
   reasoningEffort: input.reasoningEffort,
   settings: input.settings,
+})
+
+const branchSelected = (input: ChatSelectPayload, time: DateTime.Utc): BranchSelected => ({
+  _tag: "branch_selected",
+  time,
+  selectionId: input.selectionId,
+  nodeId: input.nodeId,
 })
 
 /** Whether a start already took effect, which makes model validation unnecessary. */
@@ -123,6 +174,10 @@ export const sendReplayed = (input: ChatMessagePayload) => (states: States) => s
 
 /** Whether a retry already took effect. */
 export const retryReplayed = (input: ChatRetryPayload) => (states: States) => retryUse(states, input) === "replayed"
+
+export const editReplayed = (input: ChatEditPayload) => (states: States) => editUse(states, input) === "replayed"
+
+export const selectReplayed = (input: ChatSelectPayload) => (states: States) => selectUse(states, input) === "replayed"
 
 /**
  * Starts a chat with its first message: its first events, whose commit creates the session's record.
@@ -161,7 +216,10 @@ export const send = (
     }
   })
 
-/** Replaces the latest response, once it has ended, with a new one. */
+/**
+ * Regenerates an ended assistant on the active path as a sibling under the same user message.
+ * `replaces` in the payload names that assistant for the client; new events do not store `replaces`.
+ */
 export const retry = (input: ChatRetryPayload): Command<ChatNotFound | ChatBusy | InvalidChatRequest> =>
   decided<ChatNotFound | ChatBusy | InvalidChatRequest>((states, time) => {
     if (!states.exists) return reject(new ChatNotFound({ chatId: input.chatId }))
@@ -170,12 +228,92 @@ export const retry = (input: ChatRetryPayload): Command<ChatNotFound | ChatBusy 
         return accept([])
       case "in_use":
         return reject(idsInUse)
-      case "unused":
-        return Option.isSome(runningResponse(states.transcript))
-          ? reject(new ChatBusy({ chatId: input.chatId }))
-          : Option.exists(latestResponse(states.transcript), (latest) => latest.id === input.replaces)
-          ? accept([responseStarted(input, Option.some(input.replaces), time)])
-          : reject(new InvalidChatRequest({ reason: "not_latest_response" }))
+      case "unused": {
+        if (Option.isSome(runningResponse(states.transcript))) {
+          return reject(new ChatBusy({ chatId: input.chatId }))
+        }
+        const target = states.transcript.find((message) => message.id === input.replaces)
+        if (target === undefined) {
+          // Legacy clients may still hit not_latest when the named response is off-path.
+          return Option.exists(latestResponse(states.transcript), (latest) => latest.id === input.replaces)
+            ? reject(new InvalidChatRequest({ reason: "not_assistant_message" }))
+            : reject(new InvalidChatRequest({ reason: "not_on_path" }))
+        }
+        if (target._tag !== "assistant") {
+          return reject(new InvalidChatRequest({ reason: "not_assistant_message" }))
+        }
+        if (Option.isNone(target.end)) {
+          return reject(new ChatBusy({ chatId: input.chatId }))
+        }
+        const userId = answered(states, input.replaces)
+        if (Option.isNone(userId)) {
+          return reject(new InvalidChatRequest({ reason: "no_such_message" }))
+        }
+        return accept([
+          responseStarted(input, Option.none(), time, Option.some({ _tag: "message", id: userId.value })),
+        ])
+      }
+    }
+  })
+
+/**
+ * Edits a user message on the active path: appends a sibling user message under the same parent,
+ * then starts a new response to it.
+ */
+export const edit = (
+  input: ChatEditPayload,
+  attachments: ReadonlyArray<ChatAttachment> = [],
+): Command<ChatNotFound | ChatBusy | InvalidChatRequest> =>
+  decided<ChatNotFound | ChatBusy | InvalidChatRequest>((states, time) => {
+    if (!states.exists) return reject(new ChatNotFound({ chatId: input.chatId }))
+    switch (editUse(states, input)) {
+      case "replayed":
+        return accept([])
+      case "in_use":
+        return reject(idsInUse)
+      case "unused": {
+        if (Option.isSome(runningResponse(states.transcript))) {
+          return reject(new ChatBusy({ chatId: input.chatId }))
+        }
+        const of = states.transcript.find((message) => message.id === input.of)
+        if (of === undefined) {
+          return Option.isNone(HashMap.get(states.tree.nodes, input.of))
+            ? reject(new InvalidChatRequest({ reason: "no_such_message" }))
+            : reject(new InvalidChatRequest({ reason: "not_on_path" }))
+        }
+        if (of._tag !== "user") {
+          return reject(new InvalidChatRequest({ reason: "not_user_message" }))
+        }
+        const parent = parentOfEdited(states.tree, input.of)
+        if (Option.isNone(parent)) {
+          return reject(new InvalidChatRequest({ reason: "no_such_message" }))
+        }
+        return accept([
+          messageSent(input, attachments, time, parent),
+          responseStarted(input, Option.none(), time),
+        ])
+      }
+    }
+  })
+
+/** Selects a node (leaf-walked) as the current branch tip. */
+export const select = (input: ChatSelectPayload): Command<ChatNotFound | ChatBusy | InvalidChatRequest> =>
+  decided<ChatNotFound | ChatBusy | InvalidChatRequest>((states, time) => {
+    if (!states.exists) return reject(new ChatNotFound({ chatId: input.chatId }))
+    switch (selectUse(states, input)) {
+      case "replayed":
+        return accept([])
+      case "in_use":
+        return reject(idsInUse)
+      case "unused": {
+        if (Option.isSome(runningResponse(states.transcript))) {
+          return reject(new ChatBusy({ chatId: input.chatId }))
+        }
+        if (Option.isNone(HashMap.get(states.tree.nodes, input.nodeId))) {
+          return reject(new InvalidChatRequest({ reason: "no_such_message" }))
+        }
+        return accept([branchSelected(input, time)])
+      }
     }
   })
 
@@ -191,3 +329,6 @@ export const stop = ({ chatId, responseId }: ChatStopPayload): Command<ChatNotFo
       ? { events: [], interrupts: [Generation], result: Either.void }
       : accept([])
   })
+
+/** Whether `id` sits on the active path (for fork `through` validation in the service). */
+export const messageOnPath = onPath

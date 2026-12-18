@@ -167,7 +167,7 @@ describe("Chat generation", () => {
     })])
   })
 
-  it("preserves earlier reasoning_content and reasoning-only responses, and retries in place of the latest response", async () => {
+  it("preserves earlier reasoning_content and reasoning-only responses, and retries as a sibling of the latest response", async () => {
     const replies = [
       [thought("Hidden"), text("First answer"), done()],
       [thought("Only thinking"), done()],
@@ -193,7 +193,12 @@ describe("Chat generation", () => {
       expect(messages.map((message) => message._tag === "user" ? message.text : message.id))
         .toEqual(["One", expect.any(String), "Two", second.responseId, "Three", retry])
       const [chat] = (yield* service.list(0, 10)).chats
-      expect(chat?.messageCount).toBe(6)
+      // Path length 6; messageCount 7 because the replaced-looking retry keeps the prior assistant as a sibling.
+      expect(chat?.messageCount).toBe(7)
+      expect(messages.at(-1)?.branch).toEqual(Option.some({
+        index: 1,
+        siblings: [third.responseId, retry],
+      }))
     }))
     const conversation = f.requests.map((request) =>
       request.messages.map((message) => [
@@ -406,7 +411,7 @@ describe("Chat commands", () => {
     expect(f.requests).toHaveLength(1)
   })
 
-  it("rejects a send while a response runs, and a retry of anything but the latest response", async () => {
+  it("rejects a send while a response runs, and a retry of a response that is not on the path", async () => {
     const f = await fixture(endless)
     const chatId = newChat()
     const first = payload(chatId)
@@ -417,7 +422,7 @@ describe("Chat commands", () => {
       yield* service.stop({ chatId, responseId: first.responseId })
       yield* ended(service, chatId)
       const stale = yield* Effect.flip(service.retry({ chatId, responseId: newId(), replaces: newId(), model, reasoningEffort: Option.none(), settings }))
-      expect(stale).toMatchObject({ _tag: "InvalidChatRequest", reason: "not_latest_response" })
+      expect(stale).toMatchObject({ _tag: "InvalidChatRequest", reason: "not_on_path" })
     }))
   })
 
@@ -683,7 +688,7 @@ describe("Chat recovery", () => {
 })
 
 describe("Chat record", () => {
-  it("counts in the record exactly the messages each transcript shows, through sends, retries, stops and failures", async () => {
+  it("counts tree nodes in the record, matching the list, while the active path can be shorter after sibling retries", async () => {
     const root = mkdtempSync(join(tmpdir(), "magnitude-chat-record-"))
     try {
       // Each response finishes, fails, or runs until it is stopped, in turn.
@@ -729,11 +734,14 @@ describe("Chat record", () => {
             counts.push(yield* counted(service, store, chatId))
           }
         }
-        for (const [record, listed, transcript] of counts) {
-          expect(record).toBe(transcript)
-          expect(listed).toBe(transcript)
+        for (const [record, listed] of counts) {
+          expect(record).toBe(listed)
         }
-        expect(counts.map(([, , transcript]) => transcript)).toEqual([2, 4, 4, 6, 6, 8, 2, 4, 4, 6, 6, 8])
+        // [record/list count, path length] per step × two chats: start, send, retry, send, retry, send
+        expect(counts.map(([record, , transcript]) => [record, transcript])).toEqual([
+          [2, 2], [4, 4], [5, 4], [7, 6], [8, 6], [10, 8],
+          [2, 2], [4, 4], [5, 4], [7, 6], [8, 6], [10, 8],
+        ])
       }))
     } finally {
       rmSync(root, { recursive: true, force: true })

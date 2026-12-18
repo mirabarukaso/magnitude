@@ -76,6 +76,8 @@ type Upgrades<Version extends number, Earlier extends ReadonlyArray<Upgrade> = [
   [...Earlier, Upgrade]["length"] extends Version ? Earlier : Upgrades<Version, [...Earlier, Upgrade]>
 const upgrades: Upgrades<typeof chatStoreVersion> = [
   { tables: ["events", "sessions"], statements: [chatAttachmentsTable] },
+  // v2 → v3: branch_selected event + parent fields on message_sent / response_started (no DDL).
+  { tables: ["chat_attachments", "events", "sessions"], statements: [] },
 ]
 const earlier: ReadonlyArray<Upgrade> = upgrades
 // Each format's tables, by version from 1.

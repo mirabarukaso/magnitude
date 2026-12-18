@@ -1,5 +1,6 @@
-import { AgentInference, Sessions } from "@magnitudedev/agent";
-import { ModelDefaultsStore } from "../model-defaults";
+import { ChatService } from "../chat/service";
+import { ChatModelDefaultsStore } from "../chat/model-defaults";
+import { ChatInference } from "../chat/inference";
 import { ServingUsage } from "../serving-usage";
 import { AcnRpcGroup } from "@magnitudedev/acn-protocol";
 import { homedir } from "node:os";
@@ -29,9 +30,9 @@ const homeRelative = (cwd: string) => cwd === "~" ? homedir() : cwd.startsWith("
 /** Exhaustive server implementation of the composed ACN boundary. */
 export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
     const lifecycle = yield* AcnServiceLifecycle;
-    const sessions = yield* Sessions;
-    const modelDefaults = yield* ModelDefaultsStore;
-    const inference = yield* AgentInference;
+    const chats = yield* ChatService;
+    const modelDefaults = yield* ChatModelDefaultsStore;
+    const inference = yield* ChatInference;
     const fileSystemManager = yield* FileSystemManager;
     const fileMentionSearcher = yield* FileMentionSearcher;
     const servingUsage = yield* ServingUsage;
@@ -79,35 +80,25 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
       );
 
     return {
-      // Sessions
-      ListSessions: ({ offset, limit }) => observeRpcDefects("ListSessions", sessions.list(offset, limit)),
-      SendMessage: (payload) => observeRpcDefects("SendMessage", sessions.send(payload).pipe(
-        Effect.tap((cwd) => {
-          const fileMentions = payload.mentions.filter((mention) => mention.attachment.type !== "mention_skill");
-          if (fileMentions.length === 0) return Effect.void;
-          return Effect.forEach(fileMentions, (mention) =>
-            fileSystemManager.resolveHostPath(cwd, mention.attachment.path, { expandHome: true }).pipe(
-              Effect.orElseSucceed(() => mention.attachment.path),
-            ),
-          ).pipe(
-            Effect.flatMap((resolved) => serverSettings.recordMentions(resolved)),
-            Effect.catchAll((error) => Effect.logWarning("Recent mentions were not recorded").pipe(Effect.annotateLogs({ error: error.message }))),
-          );
-        }),
-        Effect.asVoid,
-      )),
-      SendNow: ({ sessionId, messageId }) => observeRpcDefects("SendNow", sessions.sendNow(sessionId, messageId)),
-      WithdrawMessage: ({ sessionId, messageId }) => observeRpcDefects("WithdrawMessage", sessions.withdraw(sessionId, messageId)),
-      StopTurn: ({ sessionId, turnId }) => observeRpcDefects("StopTurn", sessions.stop(sessionId, turnId)),
-      SetSessionConfig: (payload) => observeRpcDefects("SetSessionConfig", sessions.setConfig(payload)),
-      RenameSession: ({ sessionId, from, title }) => observeRpcDefects("RenameSession", sessions.rename(sessionId, from, title)),
-      RemoveSession: ({ sessionId }) => observeRpcDefects("RemoveSession", sessions.remove(sessionId)),
-      WatchSession: ({ sessionId }) => observeRpcStreamDefects("WatchSession", sessions.watch(sessionId)),
-      ReadToolOutput: ({ sessionId, blobId, offset, limit }) => observeRpcDefects("ReadToolOutput", sessions.readToolOutput(sessionId, blobId, offset, limit)),
-      ReadBlob: ({ sessionId, blobId }) => observeRpcDefects("ReadBlob", sessions.readBlob(sessionId, blobId)),
-      ListModelDefaults: () => observeRpcDefects("ListModelDefaults", modelDefaults.list),
-      SaveModelDefaults: ({ model, defaults }) => observeRpcDefects("SaveModelDefaults", modelDefaults.save(model, defaults)),
-      ClearModelDefaults: ({ model }) => observeRpcDefects("ClearModelDefaults", modelDefaults.clear(model)),
+      // Chats
+      ListChats: ({ offset, limit }) => observeRpcDefects("ListChats", chats.list(offset, limit)),
+      StartChat: (payload) => observeRpcDefects("StartChat", chats.start(payload)),
+      SendChatMessage: (payload) => observeRpcDefects("SendChatMessage", chats.send(payload)),
+      RetryChatResponse: (payload) => observeRpcDefects("RetryChatResponse", chats.retry(payload)),
+      EditChatMessage: (payload) => observeRpcDefects("EditChatMessage", chats.edit(payload)),
+      SelectChatBranch: (payload) => observeRpcDefects("SelectChatBranch", chats.selectBranch(payload)),
+      ForkChat: (payload) => observeRpcDefects("ForkChat", chats.fork(payload)),
+      RenameChat: (payload) => observeRpcDefects("RenameChat", chats.rename(payload)),
+      StopChatResponse: (payload) => observeRpcDefects("StopChatResponse", chats.stop(payload)),
+      RemoveChat: ({ chatId }) => observeRpcDefects("RemoveChat", chats.remove(chatId)),
+      ReadChatAttachment: ({ chatId, attachmentId }) =>
+        observeRpcDefects("ReadChatAttachment", chats.readAttachment(chatId, attachmentId)),
+      WatchChat: ({ chatId }) => observeRpcStreamDefects("WatchChat", chats.watch(chatId)),
+      ListChatModelDefaults: () => observeRpcDefects("ListChatModelDefaults", modelDefaults.list),
+      SaveChatModelDefaults: ({ model, defaults }) =>
+        observeRpcDefects("SaveChatModelDefaults", modelDefaults.save(model, defaults)),
+      ClearChatModelDefaults: ({ model }) =>
+        observeRpcDefects("ClearChatModelDefaults", modelDefaults.clear(model)),
 
       // Connection
       Health: () => lifecycle.state.pipe(

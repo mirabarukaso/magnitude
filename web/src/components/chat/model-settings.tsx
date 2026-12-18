@@ -18,8 +18,10 @@ import { ChatSettingsFields } from "./settings"
 import { sortPickerModels, type PickerModel } from "./model-picker"
 import { ModelSettingsPicker } from "./model-settings-picker"
 import { chatModelsPending, useChatModels } from "./served-models"
+import { fileNameOf } from "../models/data"
 import { ChatModelSettingsSkeleton } from "./skeletons"
 import { errorText } from "./shared"
+import { ThinkingLevels } from "./thinking-levels"
 
 const SAVE_DELAY_MS = 400
 
@@ -53,6 +55,7 @@ export function ChatModelSettings({ onOpenModels, initialModel }: { onOpenModels
       context: contextFor(entry),
       loaded: found !== undefined && Option.exists(localModelResidency(found), (residency) => residency._tag === "Ready"),
       note: ServingModelId.make(entry.id) in saved ? "Custom settings" : null,
+      fileName: found ? fileNameOf(found) : null,
     }
   }))
   const targeted = initialModel === undefined ? undefined : models.find(entry => localFor(entry.id)?.modelId === initialModel)?.id
@@ -83,13 +86,16 @@ export function ChatModelSettings({ onOpenModels, initialModel }: { onOpenModels
 }
 
 /** One model's settings, saved a moment after each change; Reset returns it to its standard settings. */
-function ModelSettings({ model, saved, context, contextLimit, contextMode, onOpenModels }: {
+export function ChatModelDefaultsEditor({ model, saved, context, contextLimit, contextMode, onOpenModels, onLivePatch, className }: {
   model: InferenceModel
   saved: SavedChatModelDefaults
   context: number
   contextLimit: number | undefined
   contextMode: "auto-native" | "auto-limited" | "custom"
   onOpenModels?: () => void
+  /** Also apply the edit to the open chat so thinking / sampling change the next turn immediately. */
+  onLivePatch?: (change: Partial<ChatRequestSettings>) => void
+  className?: string
 }) {
   const client = useAgentClient()
   const save = useAtomSet(client.Chat.SaveChatModelDefaults)
@@ -104,6 +110,7 @@ function ModelSettings({ model, saved, context, contextLimit, contextMode, onOpe
   const patch = (change: Partial<ChatRequestSettings>) => {
     const next = { ...edits, ...change }
     setEdits(next)
+    onLivePatch?.(change)
     clearTimeout(pending.current)
     const settings = { ...chatStartingSettings(model, saved), ...next }
     if (valid(settings)) pending.current = setTimeout(() => save({ model: ServingModelId.make(model.id), defaults: chatModelDefaults(settings, model) }), SAVE_DELAY_MS)
@@ -115,20 +122,35 @@ function ModelSettings({ model, saved, context, contextLimit, contextMode, onOpe
   }
   const levels = reasoningLevels(model)
   const effort = Option.getOrUndefined(reasoningEffortFor(model, shown.reasoningEffort))
+  return <div className={className}>
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-[13px] font-medium">{customized ? "Customized" : "Standard settings"}</span>
+      {customized && <button type="button" className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" onClick={reset}>Reset</button>}
+    </div>
+    {Result.isFailure(saving) && !saving.waiting && <ErrorNotice title="These settings weren’t saved" description={errorText(saving) ?? "Try again."} />}
+    {levels.length > 1 && <div className="mt-4 flex items-center justify-between gap-3">
+      <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">Default thinking</span>
+      <ThinkingLevels levels={levels} effort={effort} onEffort={value => patch({ reasoningEffort: Option.some(value) })} label="Default thinking level" />
+    </div>}
+    {!valid(shown) && <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">Some values are out of range, so they haven't been saved.</p>}
+    <ChatSettingsFields settings={shown} patch={patch} context={context || undefined} contextLimit={contextLimit}
+      contextMode={contextMode} onOpenModels={onOpenModels}
+      maxOutput={model.top_provider.max_completion_tokens || undefined} changed={standard} />
+  </div>
+}
+
+function ModelSettings({ model, saved, context, contextLimit, contextMode, onOpenModels }: {
+  model: InferenceModel
+  saved: SavedChatModelDefaults
+  context: number
+  contextLimit: number | undefined
+  contextMode: "auto-native" | "auto-limited" | "custom"
+  onOpenModels?: () => void
+}) {
   return <SettingsGroup>
-    <SettingsRow label={customized ? "Customized" : "Standard settings"}
-      hint={customized ? "Changed settings are marked with a dot." : "The settings this model's makers recommend."}
-      alert={Result.isFailure(saving) && !saving.waiting ? <ErrorNotice title="These settings weren’t saved" description={errorText(saving) ?? "Try again."} /> : undefined}
-      control={customized && <button type="button" className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" onClick={reset}>Reset to standard</button>} />
-    {levels.length > 1 && <SettingsRow label="Thinking" hint="Where new chats start; each chat can change it beside Send."
-      control={<div role="radiogroup" aria-label="Default thinking level" className="model-picker-levels">
-        {levels.map(level => <button key={level.value} type="button" role="radio" aria-checked={level.value === effort} onClick={() => patch({ reasoningEffort: Option.some(level.value) })}>{level.label}</button>)}
-      </div>} />}
-    <div className="px-4 pb-5">
-      {!valid(shown) && <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">Some values are out of range, so they haven't been saved.</p>}
-      <ChatSettingsFields settings={shown} patch={patch} context={context || undefined} contextLimit={contextLimit}
-        contextMode={contextMode} onOpenModels={onOpenModels}
-        maxOutput={model.top_provider.max_completion_tokens || undefined} changed={standard} />
+    <div className="px-4 pb-5 pt-1">
+      <ChatModelDefaultsEditor model={model} saved={saved} context={context} contextLimit={contextLimit}
+        contextMode={contextMode} onOpenModels={onOpenModels} />
     </div>
   </SettingsGroup>
 }

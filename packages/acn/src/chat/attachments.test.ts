@@ -282,6 +282,7 @@ describe("buildRequest with attachments", () => {
           { _tag: "image", image: { id: imgId, name: "pic.png", mediaType: "image/png", bytes: PNG_1X1.byteLength, width: 1, height: 1 } },
           { _tag: "file", id: pdfId, name: "doc.pdf", mediaType: "application/pdf", bytes: 120, pageCount: Option.some(2), truncated: false },
         ],
+        branch: Option.none(),
       },
     ]
     const stored = new Map<typeof imgId, StoredChatAttachment>([

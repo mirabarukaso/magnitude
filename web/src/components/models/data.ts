@@ -194,7 +194,8 @@ const locationOf = (model: LocalModel): string | null => {
   return path ? directoryOf(path) : null
 }
 
-const fileNameOf = (model: LocalModel): string | null => {
+/** The GGUF (or primary) file name that distinguishes same-named models on disk. */
+export const fileNameOf = (model: LocalModel): string | null => {
   if (Option.isSome(model.primaryFileName) && model.primaryFileName.value.length > 0) {
     return model.primaryFileName.value
   }
