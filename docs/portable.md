@@ -151,6 +151,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
   - While Measure runs the row shows **Measuring…**; when it finishes → **Load**. Speed may say **After first load** until decode estimates exist.
   - Measure also **nudges** the standing hardware measurement job so it can finish in the background before you click Load.
   - **First Load** (cold machine) does the heavy one-time work: wait for hardware figures → compile kernels → optimize → load weights. Later loads skip that wait. Settings shows `Waiting for hardware measurements` then `Compiling kernels` / `Optimizing model` / etc.
+  - **Est. tok/s on the model row:** after each finished Chat / OpenAI generation, ACN records observed decode speed and refreshes the card (including when Measure / auto-Measure already published a cost-model `Estimated` prior). One-token replies and jitter under ~0.5 tok/s do not refresh. Restart rehydrates the latest sample from serving-usage history while performance would otherwise still be Pending.
   - Changing VRAM/RAM rebuilds assessments → row returns to **Measure**.
   - **`prices_pending` on Load:** if Load is refused because standing hardware prices are missing or stale, ACN **Measures once automatically and retries Load** in the same request (no extra click). Console: `… hardware prices pending — measuring, then retrying Load`. If Measure or the retry still fails, the usual error is shown.
   - Progress: serve console `[portable] Measure RPC …` / `assess_one …`; hardware nudge logged too. Copy in `.magnitude/logs/inference.log`.
