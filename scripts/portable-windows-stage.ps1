@@ -239,6 +239,58 @@ Place/copy model-planner-inputs.bundle at the path above (or under PortableRoot\
 "@
 }
 
+function New-PortableWindowsZip {
+  <#
+  .SYNOPSIS
+    Pack a portable MAGNITUDE_HOME tree into a zip Explorer can extract.
+
+  .DESCRIPTION
+    Zip root is the layout itself (cli/, .magnitude/, run-portable.cmd) so extract-over
+    upgrade works. Children are listed explicitly — never `tar -C root .`, which writes a
+    `./` directory entry that Windows Explorer Extract All cannot open.
+
+    Stay on .zip (not .7z): Explorer opens zip natively; 7z needs a third-party tool.
+  #>
+  param(
+    [Parameter(Mandatory = $true)][string]$PortableRoot,
+    [Parameter(Mandatory = $true)][string]$ZipPath
+  )
+
+  $PortableRoot = [IO.Path]::GetFullPath($PortableRoot).TrimEnd('\', '/')
+  $ZipPath = [IO.Path]::GetFullPath($ZipPath)
+  if (-not (Test-Path -LiteralPath $PortableRoot)) {
+    throw "PortableRoot missing: $PortableRoot"
+  }
+
+  $names = @(Get-ChildItem -LiteralPath $PortableRoot -Force | ForEach-Object { $_.Name })
+  if ($names.Count -eq 0) {
+    throw "PortableRoot is empty: $PortableRoot"
+  }
+
+  $parent = Split-Path -Parent $ZipPath
+  if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  }
+  if (Test-Path -LiteralPath $ZipPath) {
+    Remove-Item -LiteralPath $ZipPath -Force
+  }
+
+  Write-Host "  Entries: $($names -join ', ')"
+  & tar.exe -a -cf $ZipPath -C $PortableRoot @names
+  if ($LASTEXITCODE -ne 0) {
+    throw "zip create failed with exit $LASTEXITCODE"
+  }
+
+  $listing = & tar.exe -tf $ZipPath
+  if ($LASTEXITCODE -ne 0) {
+    throw "zip list failed with exit $LASTEXITCODE"
+  }
+  $dotRoot = @($listing | Where-Object { $_ -eq '.' -or $_ -eq './' })
+  if ($dotRoot.Count -gt 0) {
+    throw "zip still contains a '.' root entry (Explorer-incompatible): $ZipPath"
+  }
+}
+
 function Write-PortableExternalUpdateHints {
   <#
   .SYNOPSIS

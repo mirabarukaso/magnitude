@@ -7,7 +7,8 @@ import { MachineCardSkeleton, ModelsSkeleton } from "./components/models/skeleto
 import { Skeleton } from "./components/ui/skeleton"
 import { pageLayout } from "./components/page-layout"
 import { ServingUsage } from "./components/serving-usage"
-import { setAppearancePreference, setChatFontSize, useAppearancePreference, useChatFontSize, type ChatFontSize } from "./stores/appearance-store"
+import { setAppearancePreference, useAppearancePreference } from "./stores/appearance-store"
+import { ChatFontSizeControl } from "./components/chat/font-size"
 import { Button } from "./components/ui/button"
 import { Switch } from "./components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
@@ -269,18 +270,7 @@ function Connections({ serviceReady: _serviceReady, selectedModel: _selectedMode
 }
 const firstFailure = (results: ReadonlyArray<Result.Result<unknown, unknown>>) => results.find((result): result is Result.Failure<unknown, unknown> => Result.isFailure(result) && !result.waiting)
 function ChatFontSizeRow() {
-  const chatFontSize = useChatFontSize()
-  const sizes: ReadonlyArray<{ value: ChatFontSize; label: string }> = [
-    { value: "sm", label: "S" },
-    { value: "md", label: "M" },
-    { value: "lg", label: "L" },
-  ]
-  return <SettingsRow label="Chat font size" hint="Message text size in chat transcripts." control={
-    <div className="inline-flex rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="Chat font size">
-      {sizes.map(({ value, label }) => (
-        <Button key={value} size="sm" variant={chatFontSize === value ? "secondary" : "ghost"} aria-pressed={chatFontSize === value} onClick={() => setChatFontSize(value)}>{label}</Button>
-      ))}
-    </div>} />
+  return <SettingsRow label="Chat font size" hint="Message text size in chat transcripts." control={<ChatFontSizeControl />} />
 }
 function ThemeRow() {
   const appearance = useAppearancePreference()
