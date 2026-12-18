@@ -223,7 +223,13 @@ export const smokeHostArchives = async (
         schemaVersion: 1,
         nativeBuild: Option.getOrThrow(icnArtifact.nativeBuild),
       })}\n`)
-      await smokeInstallation(declaration)
+      // Portable iteration: skip inference serve smoke (needs a Hub-complete planner bundle for
+      // every curated catalog model). Local GGUF still works at runtime under MAGNITUDE_HOME.
+      if (!portableOnly) {
+        await smokeInstallation(declaration)
+      } else {
+        console.log("portable-only: skipping inference installation smoke (no Hub catalog refresh)")
+      }
       if (host.id.startsWith("darwin-")) {
         // Portable branch: no Electron Desktop DMG; verify CLI + service app + cli-only signatures only.
         await run([resolve(cliRoot, "bin/magnitude-cli"), "native-runtime-check"])

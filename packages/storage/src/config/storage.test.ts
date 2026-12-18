@@ -139,7 +139,10 @@ describe("authored configuration boundary", () => {
     })
 
     // Simulate extracting a portable zip over the tree: seed config replaces the file.
-    await Bun.write(paths.configFile, JSON.stringify({ autoDownloadUpdates: false }, null, 2))
+    await Bun.write(paths.configFile, JSON.stringify({
+      autoDownloadUpdates: false,
+      portablePackageVersion: "0.3.38",
+    }, null, 2))
 
     const restored = await Effect.runPromise(Effect.gen(function* () {
       const config = yield* makeConfigStorage()
@@ -147,12 +150,16 @@ describe("authored configuration boundary", () => {
     }).pipe(Effect.provide(dependencies())))
     expect(restored.appearance).toEqual(Option.some("dark"))
     expect(restored.network).toEqual(Option.some(expect.objectContaining({ port: 10200 })))
+    expect(restored.portablePackageVersion).toEqual(Option.some("0.3.38"))
     const written = await Bun.file(paths.configFile).json()
     expect(written).toMatchObject({
       appearance: "dark",
       network: { port: 10200 },
       futureDomain: { keep: true },
+      portablePackageVersion: "0.3.38",
     })
+    // Legacy backup (no version) + new seed version → upgrade pending for first-run catalog refresh.
+    expect(await Bun.file(paths.portableCatalogRefreshPendingFile).exists()).toBe(true)
   })
 
   it("does not replace a seed config when no complete backup exists", async () => {

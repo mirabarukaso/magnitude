@@ -610,6 +610,15 @@ function Open-InstalledDesktop([string]$Command) {
   }
 }
 try {
+  # Portable fork RED LINE: this script writes %USERPROFILE%\.magnitude and fetches hosted installs.
+  # Extract the portable zip and use run-portable.cmd instead (docs/portable.md).
+  # Opt-in only for upstream-compat tests: MAGNITUDE_ALLOW_OFFICIAL_INSTALLER=1
+  if ($env:MAGNITUDE_ALLOW_OFFICIAL_INSTALLER -ne '1') {
+    throw @'
+This portable fork does not use install.ps1 (it installs into %USERPROFILE%\.magnitude and downloads from the hosted channel).
+Extract the portable zip and run run-portable.cmd so MAGNITUDE_HOME is the chosen folder. See docs/portable.md.
+'@
+  }
   if ($Desktop) { Install-MagnitudeDesktop } else { Install-MagnitudeCli }
 } finally {
   Stop-InstallerProgress

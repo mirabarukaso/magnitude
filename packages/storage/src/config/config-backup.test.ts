@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
   isCompleteConfigBackup,
+  isPortablePackageUpgrade,
   isPortableSeedConfig,
   parseConfigJsonObject,
+  portablePackageVersionOf,
 } from "./config-backup"
 
 describe("portable config seed / backup checks", () => {
@@ -12,6 +14,10 @@ describe("portable config seed / backup checks", () => {
     expect(isPortableSeedConfig({
       autoDownloadUpdates: false,
       modelsDirectory: "E:\\Models",
+    })).toBe(true)
+    expect(isPortableSeedConfig({
+      autoDownloadUpdates: false,
+      portablePackageVersion: "0.3.38",
     })).toBe(true)
     expect(isCompleteConfigBackup({ autoDownloadUpdates: false })).toBe(false)
   })
@@ -23,6 +29,10 @@ describe("portable config seed / backup checks", () => {
       appearance: "dark",
     })).toBe(true)
     expect(isCompleteConfigBackup({ models: { choices: {} } })).toBe(true)
+    expect(isCompleteConfigBackup({
+      appearance: "dark",
+      portablePackageVersion: "0.3.37",
+    })).toBe(true)
   })
 
   it("rejects non-objects", () => {
@@ -31,5 +41,24 @@ describe("portable config seed / backup checks", () => {
     expect(isCompleteConfigBackup("x")).toBe(false)
     expect(parseConfigJsonObject("{")).toBeNull()
     expect(parseConfigJsonObject('{"appearance":"dark"}')).toEqual({ appearance: "dark" })
+  })
+
+  it("detects package upgrades from seed + backup versions", () => {
+    const seed = { autoDownloadUpdates: false, portablePackageVersion: "0.3.38" }
+    expect(isPortablePackageUpgrade(seed, {
+      appearance: "dark",
+      portablePackageVersion: "0.3.37",
+    })).toBe(true)
+    // Legacy backup with no version + seed overwrite → upgrade.
+    expect(isPortablePackageUpgrade(seed, { appearance: "dark" })).toBe(true)
+    // Same package re-extract → restore only, not an upgrade.
+    expect(isPortablePackageUpgrade(seed, {
+      appearance: "dark",
+      portablePackageVersion: "0.3.38",
+    })).toBe(false)
+    expect(isPortablePackageUpgrade({ autoDownloadUpdates: false }, { appearance: "dark" })).toBe(true)
+    expect(isPortablePackageUpgrade(seed, null)).toBe(false)
+    expect(portablePackageVersionOf(seed)).toBe("0.3.38")
+    expect(portablePackageVersionOf({ appearance: "dark" })).toBeUndefined()
   })
 })
