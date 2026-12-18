@@ -9,6 +9,8 @@ export interface GlobalStoragePaths {
   readonly root: string
 
   readonly configFile: string
+  /** Last complete user `config.json`, used to recover from a portable seed overwrite. */
+  readonly configBackupFile: string
   readonly authFile: string
   readonly huggingFaceFile: string
 
@@ -93,6 +95,7 @@ export function makeGlobalStoragePaths(root: string): GlobalStoragePaths {
     root,
 
     configFile: join(root, 'config.json'),
+    configBackupFile: join(root, 'config.backup.json'),
     authFile: join(root, 'auth.json'),
     huggingFaceFile: join(root, 'huggingface.json'),
 

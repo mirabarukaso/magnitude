@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { EventStore } from "@magnitudedev/event-engine"
 import { type ResponseEnded, responseMetrics, type SessionEvent } from "@magnitudedev/acn-protocol"
 import { done, newId, scriptedInference, sent, started, storeFailure, text, thought } from "./chat.test-support"
-import { isResponse, Transcript } from "./folds"
+import { activeTranscript, isResponse, Transcript } from "./folds"
 import { Generation } from "./generation"
 import { ChatEngineDefinition } from "./service"
 
@@ -159,7 +159,7 @@ describe("Generation", () => {
       const times = events.flatMap((event) => event._tag === "response_output" || event._tag === "response_ended" ? [DateTime.toEpochMillis(event.time)] : [])
       expect(times[0]).toBeGreaterThanOrEqual(startedAt)
       expect(times.every((time, index) => time >= (times[index - 1] ?? startedAt))).toBe(true)
-      const message = (yield* runtime.read.get(Transcript)).find(isResponse(response))!
+      const message = activeTranscript(yield* runtime.read.get(Transcript)).find(isResponse(response))!
       const metrics = responseMetrics(message)
       for (const duration of [metrics.ttftMs, metrics.firstAnswerMs, metrics.thoughtForMs, metrics.totalMs]) {
         expect(Option.getOrThrow(duration)).toBeGreaterThanOrEqual(0)

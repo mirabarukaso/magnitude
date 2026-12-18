@@ -23,13 +23,16 @@ const isMessage = (event: SessionEvent): event is MessageSent => event._tag === 
 const messages = (events: ReadonlyArray<SessionEvent>) =>
   events.filter((event) => isMessage(event) || (event._tag === "response_started" && Option.isNone(event.replaces))).length
 
+/** Events that do not move `time.updated` or recount messages (streaming output, branch navigation). */
+const silent = (event: SessionEvent) => event._tag === "response_output" || event._tag === "branch_selected"
+
 /**
  * What a commit's events change of the record's caches: the messages they add, and the latest
- * observation, their latest event other than output. Every counted event is observed, so output
- * alone changes neither.
+ * observation, their latest event other than output or branch selection. Every counted event is
+ * observed, so output or select alone changes neither.
  */
 export const cacheChange = (events: ReadonlyArray<SessionEvent>): Option.Option<{ readonly messages: number; readonly updated: DateTime.Utc }> =>
-  Option.map(Array.findLast(events, (event) => event._tag !== "response_output"), (latest) => ({
+  Option.map(Array.findLast(events, (event) => !silent(event)), (latest) => ({
     messages: messages(events),
     updated: latest.time,
   }))

@@ -56,10 +56,16 @@ const live = (pending?: string) => ({
   phase: { phase: { type: "generating" } },
   ...(pending === undefined ? {} : { pending: { type: "text", text: pending, time: { started: 25, ended: 30 } } }),
 })
-const changed = (change: { chat?: unknown; messages?: ReadonlyArray<readonly [number, unknown]>; live?: unknown }) => update({
+const changed = (change: {
+  chat?: unknown
+  messages?: ReadonlyArray<readonly [number, unknown]>
+  length?: number
+  live?: unknown
+}) => update({
   type: "changed",
   ...(change.chat === undefined ? {} : { chat: change.chat }),
   messages: (change.messages ?? []).map(([index, message]) => ({ index, message })),
+  ...(change.length === undefined ? {} : { length: change.length }),
   ...(change.live === undefined ? {} : { live: change.live }),
 })
 const fold = (...updates: ReadonlyArray<ChatUpdate>) =>
@@ -104,6 +110,17 @@ describe("Watched chat", () => {
     const replaced = open(fold(snapshot, changed({ messages: [[1, assistant("Retried")]] })))
     expect(replaced.messages).toHaveLength(2)
     expect(textOf(replaced)).toBe("Retried")
+  })
+
+  it("slices the path when a change carries length", () => {
+    const longer = open(fold(snapshot, changed({ messages: [[2, { type: "user", id: "next", text: "More", time: 50 }]] })))
+    expect(longer.messages).toHaveLength(3)
+    const shortened = open(Option.some(applyChatUpdate(Option.some(longer), changed({
+      messages: [[1, assistant("Other branch")]],
+      length: 2,
+    }))))
+    expect(shortened.messages.map((m) => m.id)).toEqual(["user", "response"])
+    expect(textOf(shortened)).toBe("Other branch")
   })
 
   it("keeps every part a change leaves out", () => {

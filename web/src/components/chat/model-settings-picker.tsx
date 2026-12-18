@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent } from "react"
 import { Popover } from "@base-ui/react/popover"
 import { CaretDownIcon } from "@phosphor-icons/react"
 import { NamedLogo, labForName } from "../model-logo"
-import { ModelPickerOption, ModelSearch, matchesModelSearch, sortPickerModels, stepModelRows, type PickerModel } from "./model-picker"
+import { ModelPickerOption, ModelSearch, matchesModelSearch, pickerSearchText, sortPickerModels, stepModelRows, type PickerModel } from "./model-picker"
 
 /**
  * Settings → Chat's choice of which model to set: the chat picker's rows, order (loaded first, then by name) and
@@ -18,7 +18,7 @@ export function ModelSettingsPicker({ models, model, onModel }: {
   const [search, setSearch] = useState("")
   const popup = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const shown = sortPickerModels(models).filter(entry => matchesModelSearch(entry.name, search))
+  const shown = sortPickerModels(models).filter(entry => matchesModelSearch(pickerSearchText(entry), search))
   const pick = (id: string) => { onModel(id); setOpen(false); setSearch("") }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") stepModelRows(event, list.current)

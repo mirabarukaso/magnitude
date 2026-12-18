@@ -65,13 +65,19 @@ export const sent = (
   text: string,
   time: number,
   attachments: ReadonlyArray<ChatAttachment> = [],
-): MessageSent => ({ _tag: "message_sent", time: at(time), messageId, text, attachments })
+): MessageSent => ({ _tag: "message_sent", time: at(time), messageId, text, attachments, parent: Option.none() })
 
-export const started = (responseId: MessageId, time: number, replaces = Option.none<MessageId>()): ResponseStarted => ({
+export const started = (
+  responseId: MessageId,
+  time: number,
+  replaces = Option.none<MessageId>(),
+  parent = Option.none<import("@magnitudedev/acn-protocol").BranchParent>(),
+): ResponseStarted => ({
   _tag: "response_started",
   time: at(time),
   responseId,
   replaces,
+  parent,
   model,
   reasoningEffort: Option.none(),
   settings,

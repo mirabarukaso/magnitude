@@ -10,6 +10,11 @@ const WatchChat = streamQuery(Rpcs.watch, (client) => client.chat.watch, {
 const StartChat = mutation(Rpcs.start, (client) => client.chat.start)
 const SendChatMessage = mutation(Rpcs.send, (client) => client.chat.send)
 const RetryChatResponse = mutation(Rpcs.retry, (client) => client.chat.retry)
+const EditChatMessage = mutation(Rpcs.edit, (client) => client.chat.edit)
+const SelectChatBranch = mutation(Rpcs.selectBranch, (client) => client.chat.selectBranch)
+const ForkChat = mutation(Rpcs.fork, (client) => client.chat.fork, {
+  synchronize: () => QueryClient.invalidate(ListChats.match({})),
+})
 const StopChatResponse = mutation(Rpcs.stop, (client) => client.chat.stop)
 const RenameChat = mutation(Rpcs.rename, (client) => client.chat.rename)
 const RemoveChat = mutation(Rpcs.remove, (client) => client.chat.remove)
@@ -28,6 +33,9 @@ export const Chat = Group.make({
   StartChat,
   SendChatMessage,
   RetryChatResponse,
+  EditChatMessage,
+  SelectChatBranch,
+  ForkChat,
   StopChatResponse,
   RenameChat,
   RemoveChat,

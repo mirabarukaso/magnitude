@@ -15,12 +15,13 @@ const model = (reasoning: unknown, id = "test", name = "Test") =>
       reasoning,
     }],
   }).data[0]!
-const entry = (id: string, name: string, loaded: boolean): PickerModel => ({
+const entry = (id: string, name: string, loaded: boolean, fileName: string | null = null): PickerModel => ({
   model: model(null, id, name),
   name,
   context: 32768,
   loaded,
   note: null,
+  fileName,
 })
 const profile = { mandatory: false, default_enabled: true, default_effort: "medium", supported_efforts: ["none", "low", "medium", "high"] }
 const effort = (value?: string) => Option.map(Option.fromNullable(value), ReasoningEffortSchema.make)
@@ -34,15 +35,14 @@ describe("model and thinking picker", () => {
     expect(thinkingSuffix(undefined, effort("high"))).toBeNull()
   })
 
-  it("is one control: the model's name and its thinking level in a single trigger, without chevrons", () => {
+  it("names the model and thinking level on the trigger without a separate thinking control", () => {
     const m = model(profile)
-    const html = renderToStaticMarkup(<ModelPicker models={[{ model: m, name: "Test (Q4)", context: 32768, loaded: true, note: null }]} model={m} name="Test (Q4)"
-      selected={effort("high")} onModel={() => {}} onEffort={() => {}} onManage={() => {}} />)
-    expect(html.match(/<button/g)).toHaveLength(1)
-    expect(html).toContain('aria-label="Model and thinking: Test (Q4), High"')
+    const html = renderToStaticMarkup(<ModelPicker models={[{ model: m, name: "Test (Q4)", context: 32768, loaded: true, note: null, fileName: null }]} model={m} name="Test (Q4)"
+      selected={effort("high")} onModel={() => {}} onManage={() => {}} />)
+    expect(html).toContain('aria-label="Model: Test (Q4), High"')
     expect(html).toContain(">High</span>")
+    expect(html).not.toContain('aria-label="Thinking level"')
     expect(html).not.toContain("·")
-    expect(html).not.toContain("svg class=\"pointer-events-none size-4")
   })
 
   it("sorts loaded models first and orders each group numerically and case-insensitively", () => {
@@ -93,5 +93,18 @@ describe("model and thinking picker", () => {
     expect(matchesModelSearch(name, " small  magistral ")).toBe(true)
     expect(matchesModelSearch(name, "q4_k")).toBe(true)
     expect(matchesModelSearch(name, "magistral q5_k")).toBe(false)
+  })
+
+  it("shows the file name under the model, truncated with the full name on hover", () => {
+    const long = "very-long-quantized-model-weights-Q4_K_M.gguf"
+    const html = renderToStaticMarkup(
+      <ModelPickerOption entry={entry("qwen", "Qwen 3 8B", false, long)} current={false} onSelect={() => {}} />,
+    )
+    expect(html).toContain('class="model-picker-row-file"')
+    expect(html).toContain(`title="${long}"`)
+    expect(html).toContain(`>${long}</span>`)
+    expect(renderToStaticMarkup(
+      <ModelPickerOption entry={entry("remote", "Remote", false)} current={false} onSelect={() => {}} />,
+    )).not.toContain("model-picker-row-file")
   })
 })

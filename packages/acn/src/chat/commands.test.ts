@@ -1,7 +1,7 @@
 import { Effect, Either, Option } from "effect"
 import { describe, expect, it } from "vitest"
 import { EventStore } from "@magnitudedev/event-engine"
-import type { ChatMessagePayload, ChatRetryPayload, MessageId, SessionEvent, SessionId } from "@magnitudedev/acn-protocol"
+import type { ChatEditPayload, ChatMessagePayload, ChatRetryPayload, ChatSelectPayload, MessageId, SessionEvent, SessionId } from "@magnitudedev/acn-protocol"
 import { finished, model, newChat, newId, sent, settings, started } from "./chat.test-support"
 import * as Commands from "./commands"
 import { ChatEngine } from "./engine"
@@ -97,14 +97,21 @@ describe("send", () => {
 })
 
 describe("retry", () => {
-  it("replaces only the latest ended response, once", async () => {
+  it("starts a sibling regeneration for an ended response on the path, once", async () => {
     const replaced = await decide(answered, Commands.retry(retrying(r1)))
-    expect(replaced.events).toMatchObject([{ _tag: "response_started", replaces: Option.some(r1) }])
+    expect(replaced.events).toMatchObject([{
+      _tag: "response_started",
+      replaces: Option.none(),
+      parent: Option.some({ _tag: "message", id: m1 }),
+    }])
     const r2 = newId()
-    const replay = await decide([...answered, started(r2, 20, Option.some(r1))], Commands.retry(retrying(r1, r2)))
+    const replay = await decide(
+      [...answered, started(r2, 20, Option.none(), Option.some({ _tag: "message", id: m1 }))],
+      Commands.retry(retrying(r1, r2)),
+    )
     expect([replay.events, rejection(replay.result)]).toEqual([[], "accepted"])
     const stale = await decide(answered, Commands.retry(retrying(newId())))
-    expect(rejection(stale.result)).toEqual(["InvalidChatRequest", "Only the last response can be retried."])
+    expect(rejection(stale.result)).toEqual(["InvalidChatRequest", "That message is not on the current branch."])
     const busy = await decide(running, Commands.retry(retrying(r1)))
     expect(rejection(busy.result)[0]).toBe("ChatBusy")
   })
@@ -126,5 +133,38 @@ describe("stop", () => {
     expect(rejection(unknown.result)).toEqual(["InvalidChatRequest", "This chat has no such response."])
     const message = await decide(running, Commands.stop({ chatId, responseId: m1 }))
     expect([message.interrupts, rejection(message.result)]).toEqual([undefined, ["InvalidChatRequest", "This chat has no such response."]])
+  })
+})
+
+describe("edit", () => {
+  it("appends a sibling user message under the same parent and starts a response", async () => {
+    const [m2, r2] = [newId(), newId()]
+    const input: ChatEditPayload = {
+      chatId,
+      messageId: m2,
+      of: m1,
+      responseId: r2,
+      text: "Edited",
+      uploads: [],
+      retained: [],
+      model,
+      reasoningEffort: Option.none(),
+      settings,
+    }
+    const decided = await decide(answered, Commands.edit(input))
+    expect(decided.events).toMatchObject([
+      { _tag: "message_sent", messageId: m2, text: "Edited", parent: Option.some({ _tag: "root" }) },
+      { _tag: "response_started", responseId: r2, replaces: Option.none() },
+    ])
+  })
+})
+
+describe("select", () => {
+  it("records a branch selection and rejects unknown nodes", async () => {
+    const selection: ChatSelectPayload = { chatId, selectionId: newId(), nodeId: r1 }
+    const decided = await decide(answered, Commands.select(selection))
+    expect(decided.events).toMatchObject([{ _tag: "branch_selected", nodeId: r1 }])
+    const missing = await decide(answered, Commands.select({ chatId, selectionId: newId(), nodeId: newId() }))
+    expect(rejection(missing.result)).toEqual(["InvalidChatRequest", "This chat has no such message."])
   })
 })

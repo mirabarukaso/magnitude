@@ -2,6 +2,7 @@ import { memo, useMemo } from "react"
 import { DateTime, Option } from "effect"
 import {
   type ChatAssistantMessage,
+  type MessageId,
   responseExceedsContext,
   responseMetrics,
   responseStatusText,
@@ -9,8 +10,13 @@ import {
 import { ArrowCounterClockwiseIcon, PlusIcon } from "@phosphor-icons/react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import remarkMath from "remark-math"
+import rehypeKatex from "rehype-katex"
+import "katex/dist/katex.min.css"
 import { CopyText, SentAt, ThinkingFor, number, seconds, tokens } from "./shared"
+import { ChatBranchPager, ChatForkAction } from "./message-actions"
 import { ChatCodeBlock } from "./code-block"
+import { ChatMermaidBlock } from "./mermaid-block"
 import { rehypeLongTokens } from "./long-tokens"
 import { FailureDetails } from "../failure-details"
 /** A response's parts of one kind, joined in order. */
@@ -21,11 +27,17 @@ export function ChatResponse({
   response: g,
   retry,
   newChat,
+  fork,
+  selectBranch,
+  actionsDisabled,
   notify,
 }: {
   response: ChatAssistantMessage
   retry?: () => void
   newChat?: () => void
+  fork?: () => void
+  selectBranch?: (nodeId: MessageId) => void
+  actionsDisabled?: boolean
   notify: (text: string) => void
 }) {
   const m = responseMetrics(g)
@@ -46,7 +58,7 @@ export function ChatResponse({
     }),
     Option.map(m.outputTokens, (n) => `Decode ${tokens(n)}${at(m.tokensPerSecond)}`),
     Option.map(m.ttftMs, (n) => `TTFT ${seconds(n)}`),
-    Option.map(m.totalMs, (n) => `${seconds(n)} total`),
+    Option.map(m.totalMs, (n) => `Total ${seconds(n)}`),
     label,
   ].flatMap(Option.toArray)
   return (
@@ -63,8 +75,8 @@ export function ChatResponse({
                   onSome: (ms) => `Thought for ${seconds(ms)}`,
                 })}
           </summary>
-          <div className="mt-2 whitespace-pre-wrap break-words border-l-2 border-slate-200 pl-3 text-[13px] leading-6 text-slate-500 dark:border-slate-700 dark:text-slate-400">
-            {reasoning}
+          <div className="chat-thinking mt-2">
+            <ChatMarkdown content={reasoning} notify={notify} />
           </div>
         </details>
       )}
@@ -99,6 +111,10 @@ export function ChatResponse({
                     <ArrowCounterClockwiseIcon />
                   </button>
                 )
+              )}
+              {fork && <ChatForkAction onFork={fork} disabled={actionsDisabled} />}
+              {selectBranch && (
+                <ChatBranchPager branch={g.branch} select={selectBranch} disabled={actionsDisabled} />
               )}
             </span>
           </div>
@@ -135,6 +151,7 @@ const ChatMarkdown = memo(function ChatMarkdown({
               classes.find((name) => String(name).startsWith("language-")) ?? ""
             ).slice(9)
           : ""
+        if (language === "mermaid") return <ChatMermaidBlock code={text} />
         return <ChatCodeBlock code={text} language={language} notify={notify} />
       },
       // A list's numbers sit in its own padding, so it is as wide as its widest number ("138.") and never cut off.
@@ -157,8 +174,8 @@ const ChatMarkdown = memo(function ChatMarkdown({
     [notify]
   )
   return (
-    <div className="chat-prose text-sm leading-6">
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeLongTokens]} components={components}>
+    <div className="chat-prose">
+      <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex, rehypeLongTokens]} components={components}>
         {content}
       </Markdown>
     </div>
