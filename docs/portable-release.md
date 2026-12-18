@@ -66,7 +66,7 @@ Deliverable (default):
 
 `release/dist/magnitude-portable-windows-<version>-windows-x64-msvc.zip`
 
-Zip root must be the portable layout: `cli/`, `.magnitude/`, `run-portable.cmd`. Do **not** attach Desktop/NSIS packages or intermediate `release/<host>/` tarballs.
+Zip root must be the portable layout: `cli/`, `.magnitude/`, `run-portable.cmd` (no wrapper folder, and **no** `./` root entry — that breaks Windows Explorer Extract All). Packing uses `New-PortableWindowsZip` (named children via `tar -a`). Stay on **`.zip`**, not `.7z`: Explorer opens zip natively; 7z needs a third-party tool. Do **not** attach Desktop/NSIS packages or intermediate `release/<host>/` tarballs.
 
 ### Tag and Release
 
