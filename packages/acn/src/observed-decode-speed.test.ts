@@ -54,7 +54,7 @@ it("fills Pending Fits performance from an observed rate", () => {
   })
 })
 
-it("leaves cost-model Estimated performance alone", () => {
+it("refreshes cost-model Estimated performance with the observed rate", () => {
   const estimated = {
     ...pendingResident,
     residency: {
@@ -65,5 +65,26 @@ it("leaves cost-model Estimated performance alone", () => {
       },
     },
   } as unknown as LocalModelAssessment
-  expect(withObservedPerformance(estimated, 12)).toBe(estimated)
+  expect(withObservedPerformance(estimated, 12)).toMatchObject({
+    residency: {
+      performance: {
+        _tag: "Estimated",
+        samples: [{ contextTokens: 32_768, estimatedTokensPerSecond: 12 }],
+      },
+    },
+  })
+})
+
+it("leaves Unavailable performance alone", () => {
+  const unavailable = {
+    ...pendingResident,
+    residency: {
+      _tag: "Resident" as const,
+      performance: {
+        _tag: "Unavailable" as const,
+        failure: { code: "performance_unavailable", message: "no rates", retryable: false },
+      },
+    },
+  } as unknown as LocalModelAssessment
+  expect(withObservedPerformance(unavailable, 12)).toBe(unavailable)
 })

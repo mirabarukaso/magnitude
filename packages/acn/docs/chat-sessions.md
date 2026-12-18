@@ -83,3 +83,4 @@ Composer and transcript chrome live under `web/src/components/chat/` and do not 
 | Context gauge | Ring beside the composer: used / remaining of the served context window. Click opens live turn stats and conversation totals (prompt / cached / output, prefill & decode speeds) |
 | Markdown | chat-prose + KaTeX (remark-math) + Mermaid blocks |
 | Font size | Composer chat-settings popover (S–XXL) and Settings → General; CSS variables on the transcript |
+| Model-row Est. tok/s | Not protocol: ACN overlays observed decode from finished generations onto Fits performance (`packages/acn/src/observed-decode-speed.ts`), including after Measure left `Estimated` — see [portable.md](../../../docs/portable.md#models) |
