@@ -6,13 +6,14 @@ No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub
 
 License: [Apache-2.0](LICENSE) (same as upstream).
 
-**Docs (English only on this branch):**
+**Docs:**
 
 | Doc | Purpose |
 |-----|---------|
 | [docs/portable.md](docs/portable.md) | Build, layout, env, Models / Measure / Load, API overview |
+| [docs/portable-planner-bundle.md](docs/portable-planner-bundle.md) | Manual Hub refresh of planner bundle (`-AllowHub` only) |
 | [docs/openai-api.md](docs/openai-api.md) | OpenAI-compatible routes and examples |
-| [docs/portable-merge.md](docs/portable-merge.md) | Rebase/merge `main` strip checklist |
+| [docs/portable-merge.md](docs/portable-merge.md) | Tiered merge from `main`, chat quarantine, strip + smoke |
 | [docs/portable-release.md](docs/portable-release.md) | Fork, default branch, GitHub Release, checksums, smoke test |
 
 ## Download and run
@@ -82,8 +83,10 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 
 ## Engineering notes
 
-Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs (unchanged English engineering docs). Portable-facing README and `docs/portable*.md` / `docs/openai-api.md` on this branch are maintained in **English only**.
+Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs.
 
-**Upgrading from `main`:** rebase or merge, then run the strip checklist in [docs/portable-merge.md](docs/portable-merge.md) before the next portable build. Assume Hub / Explore / cloud catalog / remote OTLP / HF UI copy will reappear and cut them again.
+**Upgrading from `main`:** `git merge origin/main` into `portable`, resolve by tiers A–D (engine → portable gates → fork features / chat quarantine → strip), then smoke — full playbook in [docs/portable-merge.md](docs/portable-merge.md). Assume Hub / Explore / cloud catalog / remote OTLP / HF UI copy will reappear and cut them again; do not merge `main` ACN chat over portable session trees.
+
+**RED LINE:** never download product remotes (Hub / catalog-tool / hosted installers) during compile or serve; never write the default user Magnitude home. Reuse/copy planner bundles only; post-build **hints** if an external refresh is needed. Optional manual tool: `scripts/refresh-portable-planner-bundle.ps1 -AllowHub` ([docs/portable-planner-bundle.md](docs/portable-planner-bundle.md)).
 
 **Publishing a fork Release:** [docs/portable-release.md](docs/portable-release.md) (push `portable`, set default branch, tag, attach zip + SHA-256).

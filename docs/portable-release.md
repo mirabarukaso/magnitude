@@ -4,8 +4,6 @@ How to publish this **unofficial** Windows portable build from a GitHub fork: pu
 
 Product gates and layout: [portable.md](./portable.md) · Upstream merge strip: [portable-merge.md](./portable-merge.md) · Comparison with official `main`: [README](../README.md).
 
-**Language:** all portable product and publish docs on this branch are English only.
-
 ## What this is (and is not)
 
 | This fork release | Not this |

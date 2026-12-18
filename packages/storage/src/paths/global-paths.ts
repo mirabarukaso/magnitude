@@ -11,6 +11,11 @@ export interface GlobalStoragePaths {
   readonly configFile: string
   /** Last complete user `config.json`, used to recover from a portable seed overwrite. */
   readonly configBackupFile: string
+  /**
+   * Written when a portable zip seed overwrite restores a complete backup from an older (or
+   * unversioned) package — first run should refresh the planner catalog into MAGNITUDE_HOME.
+   */
+  readonly portableCatalogRefreshPendingFile: string
   readonly authFile: string
   readonly huggingFaceFile: string
 
@@ -96,6 +101,7 @@ export function makeGlobalStoragePaths(root: string): GlobalStoragePaths {
 
     configFile: join(root, 'config.json'),
     configBackupFile: join(root, 'config.backup.json'),
+    portableCatalogRefreshPendingFile: join(root, 'portable-catalog-refresh.pending'),
     authFile: join(root, 'auth.json'),
     huggingFaceFile: join(root, 'huggingface.json'),
 

@@ -94,6 +94,7 @@ import { CustomModelsLive } from "./custom-models"
 import { CustomModelReconcilerLive } from "./custom-model-reconciler"
 import { HuggingFaceAccountDisabled, HuggingFaceAccountLive, HuggingFaceOAuthConfigLive } from "./hugging-face-account"
 import { isPortableRuntime } from "./portable"
+import { refreshPortablePlannerCatalogIfPending } from "./portable-catalog-refresh"
 import { CustomModelCommandsLive } from "./custom-model-commands"
 import { ModelLocationsLive } from "./model-locations"
 import { ACN_VERSION } from "./version"
@@ -979,6 +980,21 @@ export const launchAcnServer = (options: AcnServerOptions, owner: AcnOwnerContro
   Effect.scoped(Effect.gen(function* () {
     const dataDir = options.dataDir ?? defaultDataDir()
     yield* owner.awaitStart
+
+    // Portable zip overwrite: restore seed→backup (stamps portablePackageVersion) then, on upgrade,
+    // refresh the planner catalog into MAGNITUDE_HOME (not during compile).
+    if (isPortableRuntime(process.env)) {
+      yield* makeConfigStorage().pipe(
+        Effect.provideService(GlobalStorage, makeGlobalStorage({ root: dataDir })),
+        Effect.provide(BunPath.layer),
+        Effect.provide(BunFileSystem.layer),
+        Effect.flatMap((config) => config.load()),
+        Effect.catchAll((error) => Effect.logWarning("Portable config load before catalog refresh failed").pipe(
+          Effect.annotateLogs({ cause: String(error) }),
+        )),
+      )
+      yield* refreshPortablePlannerCatalogIfPending(dataDir)
+    }
 
     const lifecycle = yield* makeAcnServiceLifecycle()
     const healthReportingFinished = yield* Deferred.make<void, JsonLineChannelFailed>()
