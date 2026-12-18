@@ -64,7 +64,7 @@ const raw = <A>(f: (db: Database) => A): A => {
 const at = (ms: number) => DateTime.unsafeMake(1_761_350_400_000 + ms)
 const newSession = () => Effect.runSync(generateSessionId)
 const newMessage = () => Effect.runSync(generateMessageId)
-const sent = (text: string, ms = 0): MessageSent => ({ _tag: "message_sent", time: at(ms), messageId: newMessage(), text, attachments: [] })
+const sent = (text: string, ms = 0): MessageSent => ({ _tag: "message_sent", time: at(ms), messageId: newMessage(), text, attachments: [], parent: Option.none() })
 const settings = {
   systemPrompt: "",
   temperature: Option.none(),
@@ -80,7 +80,7 @@ const settings = {
 }
 /** Creates a session whose first message and response are at `ms`. */
 const create = (store: ChatStore, id: SessionId, text = "chat", ms = 0) => store.session(id).commit([sent(text, ms), {
-  _tag: "response_started", time: at(ms), responseId: newMessage(), replaces: Option.none(),
+  _tag: "response_started", time: at(ms), responseId: newMessage(), replaces: Option.none(), parent: Option.none(),
   model: ServingModelId.make("model"), reasoningEffort: Option.none(), settings,
 }])
 const record = (id: SessionId, { title = "chat", created = 0, updated = 0, messageCount = 2 } = {}): ChatSessionRecord => ({

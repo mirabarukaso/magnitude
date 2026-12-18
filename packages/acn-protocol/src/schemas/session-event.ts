@@ -1,12 +1,12 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { ImageMediaType } from "./attachments"
 import { Millis, optional, tagged, versioned } from "./codec"
 import { AttachmentId, MessageId } from "./identifier"
 import { ServingModelId } from "./serving-usage"
 
-// The observations a session's log is made of (spec section 3.2). These shapes are the stored
-// format: a change that old events don't decode under is a new version of that event's type, which
-// its `Stored` schema lists.
+// The observations a session's log is made of (packages/acn/docs/chat-sessions.md §Events). These
+// shapes are the stored format: a change that old events don't decode under is a new version of that
+// event's type, which its `Stored` schema lists.
 
 // Stored events constrain structure only. Limits on what may be requested are command policy and
 // live on the command payloads, so changing a limit never invalidates an event already stored.
@@ -114,6 +114,17 @@ export const ChatAttachment = Schema.Union(
 )
 export type ChatAttachment = typeof ChatAttachment.Type
 
+/**
+ * Where a message attaches in the session tree. Absent means "child of the then-current tip" (or
+ * the first root when the tree is empty). Explicit `root` is only for a sibling of the first user
+ * message — never decode a missing parent as root.
+ */
+export const BranchParent = Schema.Union(
+  tagged("root", {}),
+  tagged("message", { id: MessageId }),
+)
+export type BranchParent = typeof BranchParent.Type
+
 // Every event is observed at one time. Its session is the log that holds it.
 const envelope = { time: Millis }
 
@@ -122,14 +133,20 @@ export const MessageSent = tagged("message_sent", {
   messageId: MessageId,
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
+  parent: optional(BranchParent),
 })
 export type MessageSent = typeof MessageSent.Type
 
 export const ResponseStarted = tagged("response_started", {
   ...envelope,
   responseId: MessageId,
-  /** The response this one replaces (retry). */
+  /**
+   * Legacy retry: the response this one replaces and hides. New sibling regenerations leave this
+   * absent and set `parent` to the answered user message instead.
+   */
   replaces: optional(MessageId),
+  /** Explicit tree parent; absent means child of the then-current tip. */
+  parent: optional(BranchParent),
   /** The servable model that was requested. */
   model: ServingModelId,
   reasoningEffort: optional(ResponseReasoningEffort),
@@ -167,24 +184,79 @@ export const ResponseEnded = tagged("response_ended", {
 })
 export type ResponseEnded = typeof ResponseEnded.Type
 
-export const SessionEvent = Schema.Union(MessageSent, ResponseStarted, ResponseOutput, ResponseEnded)
+/**
+ * Selects which leaf of the message tree is current. `selectionId` is client-generated so a replay
+ * finds itself and does nothing. The fold leaf-walks `nodeId` to the latest descendant.
+ */
+export const BranchSelected = tagged("branch_selected", {
+  ...envelope,
+  selectionId: MessageId,
+  nodeId: MessageId,
+})
+export type BranchSelected = typeof BranchSelected.Type
+
+export const SessionEvent = Schema.Union(MessageSent, ResponseStarted, ResponseOutput, ResponseEnded, BranchSelected)
 export type SessionEvent = typeof SessionEvent.Type
 
 // Each type's stored versions. A breaking change to a type adds its new version here and lists the
-// previous one, with a schema that decodes it to the current shape (spec section 8).
+// previous one, with a schema that decodes it to the current shape (packages/acn/docs/chat-sessions.md §Storage).
+
+const noneParent = Option.none<BranchParent>()
+
 const MessageSentV1 = Schema.transform(
   tagged("message_sent", { ...envelope, messageId: MessageId, text: Schema.String }),
   Schema.typeSchema(MessageSent),
   {
     strict: true,
-    decode: (v1) => ({ ...v1, attachments: [] }),
-    encode: ({ attachments: _attachments, ...v1 }) => v1,
+    decode: (v1) => ({ ...v1, attachments: [], parent: noneParent }),
+    encode: ({ attachments: _attachments, parent: _parent, ...v1 }) => v1,
   },
 )
-export const StoredMessageSent = versioned(
-  { version: 2, schema: MessageSent },
-  [{ version: 1, schema: MessageSentV1 }],
+
+const MessageSentV2 = Schema.transform(
+  tagged("message_sent", {
+    ...envelope,
+    messageId: MessageId,
+    text: Schema.String,
+    attachments: Schema.Array(ChatAttachment),
+  }),
+  Schema.typeSchema(MessageSent),
+  {
+    strict: true,
+    decode: (v2) => ({ ...v2, parent: noneParent }),
+    encode: ({ parent: _parent, ...v2 }) => v2,
+  },
 )
-export const StoredResponseStarted = versioned({ version: 1, schema: ResponseStarted })
+
+export const StoredMessageSent = versioned(
+  { version: 3, schema: MessageSent },
+  [
+    { version: 1, schema: MessageSentV1 },
+    { version: 2, schema: MessageSentV2 },
+  ],
+)
+
+const ResponseStartedV1 = Schema.transform(
+  tagged("response_started", {
+    ...envelope,
+    responseId: MessageId,
+    replaces: optional(MessageId),
+    model: ServingModelId,
+    reasoningEffort: optional(ResponseReasoningEffort),
+    settings: ResponseSettings,
+  }),
+  Schema.typeSchema(ResponseStarted),
+  {
+    strict: true,
+    decode: (v1) => ({ ...v1, parent: noneParent }),
+    encode: ({ parent: _parent, ...v1 }) => v1,
+  },
+)
+
+export const StoredResponseStarted = versioned(
+  { version: 2, schema: ResponseStarted },
+  [{ version: 1, schema: ResponseStartedV1 }],
+)
 export const StoredResponseOutput = versioned({ version: 1, schema: ResponseOutput })
 export const StoredResponseEnded = versioned({ version: 1, schema: ResponseEnded })
+export const StoredBranchSelected = versioned({ version: 1, schema: BranchSelected })

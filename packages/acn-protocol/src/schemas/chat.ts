@@ -3,17 +3,20 @@ import { Millis, optional, tagged } from "./codec"
 import { SessionId } from "./identifier"
 import { appendOutput, type ChatAssistantMessage, ChatMessage, LiveResponse } from "./chat-message"
 
-// A chat as the chat list and its watchers see it (spec section 4): its session's record, and
-// whether a response is running.
+// A chat as the chat list and its watchers see it (packages/acn/docs/chat-sessions.md §Watch): its
+// session's record, and whether a response is running.
 
 export const ChatSummary = Schema.Struct({
   /** A chat is a session: its identity is the session's. */
   id: SessionId,
   /** The title chosen by rename, else the first message's text. */
   title: Schema.String,
-  /** The session's creation, and the later of its latest event other than a response's output and its latest rename. */
+  /** The session's creation, and the later of its latest event other than a response's output / branch select and its latest rename. */
   time: Schema.Struct({ created: Millis, updated: Millis }),
-  /** The messages its transcript shows: every user message and the latest attempt of each response. */
+  /**
+   * Nodes the tree retains: every `message_sent`, and every `response_started` without `replaces`.
+   * With siblings this can exceed the active path length.
+   */
   messageCount: Schema.NonNegativeInt,
   /** Whether a response is running: one runs only while its chat is open in the service. */
   running: Schema.Boolean,
@@ -30,14 +33,20 @@ export type ChatPage = typeof ChatPage.Type
 /**
  * What a chat's watcher receives: the chat as it is, then one `changed` per settlement it observes,
  * carrying every part that settlement changed, until it is removed. A `changed` holds the summary if
- * it changed, each transcript message that changed (set at its index, or appended at the end), and
- * the running response's live state if it changed, so a client applies a settlement in one step.
+ * it changed, each active-path message that changed (set at its index, or appended at the end), an
+ * optional `length` when the path shortened or was rewritten, and the running response's live state
+ * if it changed, so a client applies a settlement in one step.
  */
 export const ChatUpdate = Schema.Union(
   tagged("snapshot", { chat: ChatSummary, messages: Schema.Array(ChatMessage), live: optional(LiveResponse) }),
   tagged("changed", {
     chat: optional(ChatSummary),
     messages: Schema.Array(Schema.Struct({ index: Schema.NonNegativeInt, message: ChatMessage })),
+    /**
+     * Present when the active path's length changed (branch switch or rewrite). The client applies
+     * message sets then slices to this length; omit on pure append / in-place retry.
+     */
+    length: optional(Schema.NonNegativeInt),
     /** Present when the live state changed: `null` when no response is running. */
     live: optional(Schema.OptionFromNullOr(LiveResponse)),
   }),
@@ -85,10 +94,18 @@ export const applyChatUpdate = (previous: Option.Option<WatchedChat>, update: Ch
       return { _tag: "open", chat: update.chat, messages: update.messages, live: update.live }
     case "changed": {
       const current = opened(previous)
+      const replaced = update.messages.reduce(setMessage, current.messages)
+      const messages = Option.match(update.length, {
+        onNone: () => replaced,
+        onSome: (length) => {
+          if (length > replaced.length) return outOfOrder(`set length ${length} of ${replaced.length}`)
+          return length === replaced.length ? replaced : replaced.slice(0, length)
+        },
+      })
       return {
         _tag: "open",
         chat: Option.getOrElse(update.chat, () => current.chat),
-        messages: update.messages.reduce(setMessage, current.messages),
+        messages,
         live: Option.getOrElse(update.live, () => current.live),
       }
     }
@@ -148,6 +165,10 @@ export const InvalidChatReason = Schema.Literal(
   "ids_in_use",
   "not_latest_response",
   "no_such_response",
+  "no_such_message",
+  "not_on_path",
+  "not_user_message",
+  "not_assistant_message",
   "no_such_attachment",
   "title_changed"
 )
@@ -160,6 +181,10 @@ const invalidRequests: { readonly [Reason in InvalidChatReason]: string } = {
   ids_in_use: "These IDs were already used for other messages.",
   not_latest_response: "Only the last response can be retried.",
   no_such_response: "This chat has no such response.",
+  no_such_message: "This chat has no such message.",
+  not_on_path: "That message is not on the current branch.",
+  not_user_message: "Only a user message can be edited.",
+  not_assistant_message: "Only an assistant response can be regenerated.",
   no_such_attachment: "This chat has no such attachment.",
   title_changed: "This conversation was renamed meanwhile. Rename it again from its current title.",
 }

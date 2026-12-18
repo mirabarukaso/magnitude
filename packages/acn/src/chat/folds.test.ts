@@ -4,7 +4,7 @@ import { EventStore } from "@magnitudedev/event-engine"
 import type { ChatContentPart, ChatMessage, SessionEvent } from "@magnitudedev/acn-protocol"
 import { at, finished, newId, output, sent, started } from "./chat.test-support"
 import { ChatEngine, ResponseActivity } from "./engine"
-import { lastObserved, Live, Seen, Transcript } from "./folds"
+import { activeTranscript, lastObserved, Live, Seen, Transcript } from "./folds"
 
 const Folds = ChatEngine.make({ name: "folds", projections: [Seen, Transcript, Live], workers: [] })
 
@@ -51,22 +51,35 @@ describe("Transcript", () => {
       output(response, "text", 100, ["Hello"], [0]),
       finished(response, 200),
     ])
-    const [user, assistant] = yield* runtime.read.get(Transcript)
-    expect(user).toEqual({ _tag: "user", id: message, text: "Hi", attachments: [], time: at(0) })
+    const [user, assistant] = activeTranscript(yield* runtime.read.get(Transcript))
+    expect(user).toEqual({ _tag: "user", id: message, text: "Hi", attachments: [], time: at(0), branch: Option.none() })
     if (assistant?._tag !== "assistant") throw new Error("Expected the response")
     expect(assistant.content).toEqual([part("reasoning", "Let me think", 20, 60), part("text", "Hello", 100, 100)])
     expect(assistant.started).toEqual(at(10))
     expect(Option.map(assistant.end, (end) => end.outcome)).toEqual(Option.some({ _tag: "finished", finishReason: "stop" }))
   })))
 
-  it("replaces the latest response with its retry, keeping every other message as it was", () => run(Effect.gen(function* () {
+  it("replaces the latest response with its legacy retry, keeping every other message as it was", () => run(Effect.gen(function* () {
     const [message, response, retry] = [newId(), newId(), newId()]
     const { runtime } = yield* folded([sent(message, "Hi", 0), started(response, 10), finished(response, 20)])
-    const [user] = yield* runtime.read.get(Transcript)
+    const [user] = activeTranscript(yield* runtime.read.get(Transcript))
     yield* runtime.accept(started(retry, 30, Option.some(response)))
-    const transcript = yield* runtime.read.get(Transcript)
+    const transcript = activeTranscript(yield* runtime.read.get(Transcript))
     expect(transcript.map((m) => m.id)).toEqual([message, retry])
     expect(transcript[0]).toBe(user)
+  })))
+
+  it("keeps sibling regenerations and exposes branch metadata on the active path", () => run(Effect.gen(function* () {
+    const [message, first, second] = [newId(), newId(), newId()]
+    const { runtime } = yield* folded([
+      sent(message, "Hi", 0),
+      started(first, 10),
+      finished(first, 20),
+      started(second, 30, Option.none(), Option.some({ _tag: "message", id: message })),
+    ])
+    const path = activeTranscript(yield* runtime.read.get(Transcript))
+    expect(path.map((m) => m.id)).toEqual([message, second])
+    expect(path[1]?.branch).toEqual(Option.some({ index: 1, siblings: [first, second] }))
   })))
 })
 
@@ -91,7 +104,7 @@ describe("Live", () => {
 
     yield* runtime.accept(output(response, "text", 20, ["He", "llo"], [0, 5]))
     expect(Option.flatMap(yield* runtime.read.get(Live), (l) => l.pending)).toEqual(Option.none())
-    const transcript = yield* runtime.read.get(Transcript)
+    const transcript = activeTranscript(yield* runtime.read.get(Transcript))
     expect(transcript.at(-1)).toMatchObject({ content: [part("text", "Hello", 20, 25)] })
 
     yield* runtime.accept(finished(response, 40))
@@ -117,8 +130,8 @@ describe("lastObserved", () => {
     }
     // A response with no recorded output was last observed at its start.
     const idle = yield* folded([sent(newId(), "Hi", 0), started(response, 10)])
-    expect(latest(yield* idle.runtime.read.get(Transcript))).toEqual(at(10))
+    expect(latest(activeTranscript(yield* idle.runtime.read.get(Transcript)))).toEqual(at(10))
     const { runtime } = yield* folded([sent(newId(), "Hi", 0), started(response, 10), output(response, "text", 20, ["a", "b"], [0, 700])])
-    expect(latest(yield* runtime.read.get(Transcript))).toEqual(at(720))
+    expect(latest(activeTranscript(yield* runtime.read.get(Transcript)))).toEqual(at(720))
   })))
 })

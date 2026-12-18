@@ -1,5 +1,6 @@
 export * from './contracts'
 export * from './storage'
+export * from './config-backup'
 export * from './model-storage'
 export * from './network-access'
 export * from './service-port'

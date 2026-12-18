@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import { generateMessageId } from "./identifier"
 import {
   SessionEvent,
+  StoredBranchSelected,
   StoredMessageSent,
   StoredResponseEnded,
   StoredResponseOutput,
@@ -32,7 +33,7 @@ const settings = {
 // Each runtime event with the exact JSON it encodes to.
 const cases: ReadonlyArray<readonly [SessionEvent, unknown]> = [
   [
-    { _tag: "message_sent", time, messageId, text: "Hello", attachments: [] },
+    { _tag: "message_sent", time, messageId, text: "Hello", attachments: [], parent: Option.none() },
     { type: "message_sent", time: epoch, messageId, text: "Hello", attachments: [] },
   ],
   [
@@ -41,6 +42,7 @@ const cases: ReadonlyArray<readonly [SessionEvent, unknown]> = [
       time,
       responseId,
       replaces: Option.some(replaced),
+      parent: Option.none(),
       model: "qwen3-8b" as never,
       reasoningEffort: Option.none(),
       settings,
@@ -52,6 +54,20 @@ const cases: ReadonlyArray<readonly [SessionEvent, unknown]> = [
       replaces: replaced,
       model: "qwen3-8b",
       settings: { systemPrompt: "Be brief.", maxOutputTokens: 512, stop: [] },
+    },
+  ],
+  [
+    {
+      _tag: "branch_selected",
+      time,
+      selectionId: messageId,
+      nodeId: responseId,
+    },
+    {
+      type: "branch_selected",
+      time: epoch,
+      selectionId: messageId,
+      nodeId: responseId,
     },
   ],
   [
@@ -165,7 +181,8 @@ describe("SessionEvent", () => {
 
   it.each(cases)("stores $0._tag at its current version under its type's stored schema", (event, stored) => {
     const schema = storedSchemaOf(event._tag)
-    const expectedVersion = event._tag === "message_sent" ? 2 : 1
+    const expectedVersion =
+      event._tag === "message_sent" ? 3 : event._tag === "response_started" ? 2 : 1
     const encoded = Schema.encodeSync(schema)(event)
     expect(JSON.parse(JSON.stringify(encoded))).toStrictEqual({ version: expectedVersion, value: stored })
     expect(Schema.decodeUnknownSync(schema)({ version: expectedVersion, value: stored })).toStrictEqual(event)
@@ -179,6 +196,19 @@ describe("SessionEvent", () => {
       messageId,
       text: "Legacy hello",
       attachments: [],
+      parent: Option.none(),
+    })
+  })
+
+  it("decodes legacy version 2 message_sent events without parent", () => {
+    const legacy = { type: "message_sent", time: epoch, messageId, text: "V2 hello", attachments: [] }
+    expect(Schema.decodeUnknownSync(StoredMessageSent)({ version: 2, value: legacy })).toStrictEqual({
+      _tag: "message_sent",
+      time,
+      messageId,
+      text: "V2 hello",
+      attachments: [],
+      parent: Option.none(),
     })
   })
 
@@ -197,4 +227,5 @@ const storedSchemas = {
   response_started: StoredResponseStarted,
   response_output: StoredResponseOutput,
   response_ended: StoredResponseEnded,
+  branch_selected: StoredBranchSelected,
 } as const

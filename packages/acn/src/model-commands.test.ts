@@ -1,12 +1,14 @@
+import { HttpClient, HttpClientResponse } from "@effect/platform"
 import { Effect, Fiber, Option, Schema, SubscriptionRef } from "effect"
 import { describe, expect, it } from "vitest"
-import { IcnClient, IcnInstances } from "@magnitudedev/icn"
+import { IcnClient, IcnInstances, IcnProcess } from "@magnitudedev/icn"
 import { ModelInstancesSnapshot } from "@magnitudedev/icn-protocol/schemas"
 import { LocalModelMutationFailed, ModelIdSchema, PRIMARY_SLOT_ID, type ModelId } from "@magnitudedev/acn-protocol"
 import {
   ModelCommands,
   ModelCommandsLive,
   isGpuMemoryShortageFailure,
+  isPricesPendingFailure,
   modelCommandFailure,
   shouldShedDrafterForVram,
   type ModelCommandsApi,
@@ -65,6 +67,31 @@ describe("isGpuMemoryShortageFailure", () => {
     }))).toBe(false)
   })
 })
+
+describe("isPricesPendingFailure", () => {
+  it("matches only the prices_pending load refusal", () => {
+    expect(isPricesPendingFailure(new LocalModelMutationFailed({
+      code: "prices_pending",
+      message: "Magnitude is still measuring this computer.",
+      retryable: true,
+    }))).toBe(true)
+    expect(isPricesPendingFailure(new LocalModelMutationFailed({
+      code: "model_busy",
+      message: "busy",
+      retryable: true,
+    }))).toBe(false)
+  })
+})
+
+const stubIcnProcess = {
+  clientOptions: { baseUrl: "http://icn.test", headers: {} },
+} as never
+
+const assessHttp = (onAssess?: () => void) =>
+  HttpClient.make((request) => Effect.sync(() => {
+    if (String(request.url).includes("/model-assessments/assess")) onAssess?.()
+    return HttpClientResponse.fromWeb(request, new Response(null, { status: 200 }))
+  }))
 
 describe("shouldShedDrafterForVram", () => {
   it("sheds only in portable when a Drafter choice is still attached", () => {
@@ -234,7 +261,11 @@ it("canonicalizes and delegates sync, downloadPart, cancelSync, and acknowledgeS
 })
 
 describe("load acknowledgement", () => {
-  const loadFixture = async (initial: unknown, ensure: (modelId: string) => unknown) => {
+  const loadFixture = async (
+    initial: unknown,
+    ensure: (modelId: string) => unknown,
+    options?: { readonly onAssess?: () => void },
+  ) => {
     const decode = Schema.decodeUnknownSync(ModelInstancesSnapshot)
     const instances = await Effect.runPromise(SubscriptionRef.make(decode(initial)))
     const slotsRefreshed: string[] = []
@@ -247,6 +278,8 @@ describe("load acknowledgement", () => {
         Effect.provideService(LocalModels, localModels),
         Effect.provideService(IcnInstances, { get: SubscriptionRef.get(instances), changes: instances.changes } as never),
         Effect.provideService(IcnClient, { models: { ensureModelInstance: ({ payload }: { payload: { modelId: string } }) => ensure(payload.modelId) } } as never),
+        Effect.provideService(IcnProcess, stubIcnProcess),
+        Effect.provideService(HttpClient.HttpClient, assessHttp(options?.onAssess)),
         Effect.provideService(ModelSlotController, {
           state: Effect.succeed({ slots: { primary: { _tag: "ConfiguredLocal", selection: { providerModelId: MODEL_A } } } }),
           refresh: Effect.sync(() => { slotsRefreshed.push("primary") }),
@@ -327,6 +360,44 @@ describe("load acknowledgement", () => {
     expect(outcome).toMatchObject({ _tag: "Left", left: { _tag: "LocalModelMutationFailed", code: "memory_shortage" } })
   })
 
+  it("on prices_pending, measures once then retries Load", async () => {
+    const demands: string[] = []
+    const assessed: string[] = []
+    let attempt = 0
+    const fixture = await loadFixture({ revision: 1, instances: [] }, (modelId) => {
+      demands.push(modelId)
+      attempt += 1
+      if (attempt === 1) {
+        return Effect.fail({
+          _tag: "GeneratedClientRemoteError",
+          operationId: "ensureModelInstance",
+          status: 409,
+          headers: {},
+          body: {
+            error: {
+              code: "prices_pending",
+              message: "Magnitude is still measuring this computer.",
+              type: "model_error",
+              param: Option.none(),
+            },
+          },
+        })
+      }
+      return Effect.never
+    }, { onAssess: () => { assessed.push(MODEL_A) } })
+
+    const outcome = await fixture.run((commands) => Effect.gen(function* () {
+      const load = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)).pipe(Effect.fork)
+      yield* Effect.yieldNow()
+      yield* fixture.publish(loading(2))
+      return yield* Fiber.join(load)
+    }))
+
+    expect(outcome).toMatchObject({ _tag: "Right", right: {} })
+    expect(assessed).toEqual([MODEL_A])
+    expect(demands).toEqual([MODEL_A, MODEL_A])
+  })
+
   it("portable: after VRAM Failed with Drafter attached, sheds Drafter once and retries to Ready", async () => {
     const prior = process.env.MAGNITUDE_PORTABLE
     process.env.MAGNITUDE_PORTABLE = "1"
@@ -343,7 +414,9 @@ describe("load acknowledgement", () => {
             revision: 2,
             instances: [{ id: "mtp", modelId: MODEL_A, lifecycle: { _tag: "Loading", stage: "preparing", fraction: 0 } }],
           }))
-          yield* Effect.yieldNow()
+          // Admission completes; wait until readyOrFailed is watching before Failed.
+          yield* Effect.sleep("20 millis")
+          expect(Option.isNone(yield* Fiber.poll(load))).toBe(true)
           yield* SubscriptionRef.set(instances, decode({
             revision: 3,
             instances: [{
@@ -361,7 +434,7 @@ describe("load acknowledgement", () => {
               },
             }],
           }))
-          yield* Effect.yieldNow()
+          yield* Effect.sleep("20 millis")
           yield* SubscriptionRef.set(instances, decode({
             revision: 4,
             instances: [
@@ -382,7 +455,7 @@ describe("load acknowledgement", () => {
               { id: "plain", modelId: MODEL_A, lifecycle: { _tag: "Loading", stage: "preparing", fraction: 0 } },
             ],
           }))
-          yield* Effect.yieldNow()
+          yield* Effect.sleep("20 millis")
           yield* SubscriptionRef.set(instances, {
             revision: 5,
             instances: [
@@ -448,6 +521,8 @@ describe("load acknowledgement", () => {
               Effect.sync(() => { demands.push(payload.modelId) }).pipe(Effect.zipRight(Effect.never)),
           },
         } as never),
+        Effect.provideService(IcnProcess, stubIcnProcess),
+        Effect.provideService(HttpClient.HttpClient, assessHttp()),
         Effect.provideService(ModelSlotController, { state: Effect.succeed({ slots: {} }), refresh: Effect.void } as never),
       )))
       expect(outcome).toMatchObject({
@@ -536,6 +611,8 @@ describe("load acknowledgement", () => {
             ),
         },
       } as never),
+      Effect.provideService(IcnProcess, stubIcnProcess),
+      Effect.provideService(HttpClient.HttpClient, assessHttp()),
       Effect.provideService(ModelSlotController, {} as never),
     ))
 
@@ -673,6 +750,8 @@ describe("load acknowledgement", () => {
             Effect.sync(() => { stopped.push(path.instance_id); return {} }),
         },
       } as never),
+      Effect.provideService(IcnProcess, stubIcnProcess),
+      Effect.provideService(HttpClient.HttpClient, assessHttp()),
       Effect.provideService(ModelSlotController, {} as never),
     ))
 

@@ -17,7 +17,7 @@ import { type ChatStoreError, isChatStoreError } from "@magnitudedev/storage"
 import { InferenceActivity } from "../inference-activity"
 import { ServingUsage, ServingUsageRecord } from "../serving-usage"
 import { ChatAttachmentReader, ChatEngine, ResponseActivity, storageFailed } from "./engine"
-import { Transcript } from "./folds"
+import { activeTranscript, Transcript } from "./folds"
 import { ChatInference, requestRejected } from "./inference"
 import { buildRequest, historyAttachmentIds, historyHasImages } from "./request"
 
@@ -235,7 +235,7 @@ export const Generation = ChatEngine.Worker.define({
       // Reads chunks as they arrive, and records an open group once its span has passed even when no
       // further chunk arrives.
       const stream = Effect.scoped(Effect.gen(function* () {
-        const transcript = yield* read.get(Transcript)
+        const transcript = activeTranscript(yield* read.get(Transcript))
         const history = Arr.takeWhile(transcript, (message) => message.id !== responseId)
         const ids = historyAttachmentIds(history)
         const attachments = ids.length === 0

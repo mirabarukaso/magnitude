@@ -63,7 +63,7 @@ describe("Chat presentation", () => {
 
   it("shows every measurement on one line under a finished response, with nothing to expand", () => {
     const html = renderToStaticMarkup(<ChatResponse response={response()} retry={() => {}} notify={() => {}} />)
-    expect(html).toContain(">Prefill 20 tokens at 400 tok/s (40 cached) · Decode 20 tokens at 38 tok/s · TTFT 0.24s · 0.74s total</p>")
+    expect(html).toContain(">Prefill 20 tokens at 400 tok/s (40 cached) · Decode 20 tokens at 38 tok/s · TTFT 0.24s · Total 0.74s</p>")
     expect(html).not.toContain("Response metrics")
     expect(html).not.toContain('aria-expanded="')
     expect(html).not.toContain("<dl")
@@ -76,7 +76,7 @@ describe("Chat presentation", () => {
       usage: { promptTokens: 54, cachedTokens: 0, completionTokens: 11_435 },
       timings: { promptMs: 30.6, predictedMs: 46_030, samplerMs: 1, parserMs: 1, timeToFirstTokenMs: 4_000 },
     } })} notify={() => {}} />)
-    expect(html).toContain(">Prefill 54 tokens at 1,765 tok/s · Decode 11,435 tokens at 248 tok/s · TTFT 4.0s · 50.0s total</p>")
+    expect(html).toContain(">Prefill 54 tokens at 1,765 tok/s · Decode 11,435 tokens at 248 tok/s · TTFT 4.0s · Total 50.0s</p>")
   })
 
   it("puts Retry after the time and copy button, revealed on hover with them", () => {
