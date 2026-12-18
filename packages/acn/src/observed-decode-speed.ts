@@ -89,9 +89,30 @@ export const ObservedDecodeSpeedsLive = Layer.scoped(
   }),
 )
 
+type FitsPerformance = Extract<LocalModelAssessment, { readonly _tag: "Fits" }>["residency"]["performance"]
+
+const observedEstimate = (contextLength: number, tokensPerSecond: number) => ({
+  _tag: "Estimated" as const,
+  samples: [{
+    contextTokens: Math.min(50_000, contextLength),
+    estimatedTokensPerSecond: tokensPerSecond,
+  }],
+})
+
+const sameObservedEstimate = (performance: FitsPerformance, tokensPerSecond: number, contextLength: number): boolean => {
+  if (performance._tag !== "Estimated" || performance.samples.length !== 1) return false
+  const sample = performance.samples[0]!
+  return sample.contextTokens === Math.min(50_000, contextLength)
+    && Math.abs(sample.estimatedTokensPerSecond - tokensPerSecond) < 0.5
+}
+
 /**
- * Fill Pending decode performance from a finished generation. Cost-model Estimated
- * samples stay authoritative when the assessment pool has already published them.
+ * Overlay a finished generation's decode rate onto Fits performance.
+ *
+ * - Pending: fill so the models card shows Est. tok/s after the first reply (portable first Load).
+ * - Estimated: refresh with the latest observed rate so Measure / cost-model priors do not freeze
+ *   the card (auto-Measure on Load previously left Estimated and blocked updates).
+ * - Unavailable: leave alone.
  */
 export const withObservedPerformance = (
   assessment: LocalModelAssessment,
@@ -106,25 +127,28 @@ export const withObservedPerformance = (
     return assessment
   }
   const { residency, served } = assessment
-  if (residency.performance._tag !== "Pending") return assessment
-  const estimated = {
-    _tag: "Estimated" as const,
-    samples: [{
-      contextTokens: Math.min(50_000, served.contextLength),
-      estimatedTokensPerSecond: tokensPerSecond,
-    }],
-  }
+  if (residency.performance._tag === "Unavailable") return assessment
+  const estimated = observedEstimate(served.contextLength, tokensPerSecond)
   if (residency._tag === "Resident") {
+    if (sameObservedEstimate(residency.performance, tokensPerSecond, served.contextLength)) return assessment
     return { ...assessment, residency: { ...residency, performance: estimated } }
+  }
+  const floor = residency.floorPerformance._tag === "Unavailable"
+    ? residency.floorPerformance
+    : estimated
+  if (
+    sameObservedEstimate(residency.performance, tokensPerSecond, served.contextLength)
+    && (floor === residency.floorPerformance
+      || sameObservedEstimate(residency.floorPerformance, tokensPerSecond, served.contextLength))
+  ) {
+    return assessment
   }
   return {
     ...assessment,
     residency: {
       ...residency,
       performance: estimated,
-      floorPerformance: residency.floorPerformance._tag === "Pending"
-        ? estimated
-        : residency.floorPerformance,
+      floorPerformance: floor,
     },
   }
 }
