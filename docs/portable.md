@@ -65,7 +65,7 @@ pwsh -NoProfile -File scripts/build-release-portable-windows.ps1 `
 | Output | Meaning |
 |--------|---------|
 | `release/portable-windows/` (or `-PortableRoot`) | Incremental script deliverable — ready-to-run tree |
-| `release/dist/magnitude-portable-windows-<version>-<host>.zip` | Release script deliverable — zip root is `cli/`, `.magnitude/`, `run-portable.cmd` |
+| `release/dist/magnitude-portable-windows-<version>-<host>.zip` | Release deliverable — zip root is `cli/`, `.magnitude/`, `run-portable.cmd` (no `./` entry; Explorer-safe). Prefer `.zip` over `.7z` for native Extract All. |
 
 Host tarballs under `release/<host>/` are build intermediates and are **deleted after staging**. The release script also removes the staged tree unless `-KeepPortableRoot` is set. Do not publish Desktop/NSIS packages.
 

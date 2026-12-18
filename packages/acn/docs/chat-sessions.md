@@ -82,4 +82,4 @@ Composer and transcript chrome live under `web/src/components/chat/` and do not 
 | Model picker | Shows display name plus GGUF / primary **file name** under the row (truncated; full name on hover) so same-named models stay distinguishable |
 | Context gauge | Ring beside the composer: used / remaining of the served context window. Click opens live turn stats and conversation totals (prompt / cached / output, prefill & decode speeds) |
 | Markdown | chat-prose + KaTeX (remark-math) + Mermaid blocks |
-| Font size | Appearance store / Settings; CSS variables on the transcript |
+| Font size | Composer chat-settings popover (S–XXL) and Settings → General; CSS variables on the transcript |
