@@ -674,6 +674,28 @@ impl ExpertBank {
         self.watcher.shared().wake_site_noticer();
     }
 
+    /// Record that unified `DecodeFront` for `(layer, sequence)` has completed
+    /// on the GPU on a boundary-parked backend (`parks.kept()`), exposing its
+    /// `BankPart::Front` ring. Notifies `events` only when `layer`'s front ring
+    /// actually published `sequence` (front/hybrid passes), avoiding condvar
+    /// wakeups on plain/verify-only steps (`front == 0`).
+    pub(crate) fn mark_decode_front_visible_if_kept(&self, layer: usize, sequence: u64) {
+        let shared = self.watcher.shared();
+        if !shared.parks.kept() {
+            return;
+        }
+        shared.parks.mark_decode_front_visible_quiet(layer, sequence);
+        if let Some(layer_layout) = self.layout.layers.get(layer) {
+            let seq_word = layer_layout
+                .front
+                .load_acquire(magnitude_kernels::constants::RING_SEQUENCE * 4)
+                .unwrap_or(0) as i32;
+            if seq_word == super::watcher::low_word(sequence) {
+                shared.events().notify();
+            }
+        }
+    }
+
     /// Service residual `HOST_WORK` (`FILE_PENDING`, `CPU_SITED`, or `CE_DMA`
     /// overflow) for one unified streamed decode flight after `routed_stage_host`
     /// published `ready_ring[slot]`, preserving any SM-staged `back_sources`
@@ -1506,11 +1528,12 @@ pub(super) fn land_decode_misses_unified_with(
 ) -> Result<super::transport::DecodeLanding, String> {
     let shared = watcher.shared();
     if shared.parks.kept() {
-        // On boundary-parked backends (Vulkan), unified decode gates on
-        // `DecodeReactor`'s timeline rather than `ParkKind::Land`. Reaching
-        // `land_decode_misses_unified_with` proves `DecodeFront` for
-        // `(layer, sequence)` has completed on the GPU and its `file` table
-        // writes are host-visible: expose them to `Look::look` immediately.
+        // On boundary-parked backends (Vulkan), `DecodeReactor` waits for
+        // `DecodeFront`'s `front_done` timeline semaphore (signalled after
+        // `DirectBatch::end_command()`'s `SHADER_WRITE -> HOST_READ` barrier)
+        // before calling `land_decode_misses_unified_with`, proving `DecodeFront`
+        // for `(layer, sequence)` has completed and its `file` table writes are
+        // host-visible: expose them to `Look::look` now (#663).
         shared.parks.mark_decode_front_visible(layer, sequence);
     }
     let park_guard = transport.io_plane().enter_demand_claim(copies::LINK_H2D);

@@ -4290,7 +4290,7 @@ enum MandatoryFormed {
 
 impl Staff {
     fn of(device: Device) -> Self {
-        let workers = Arc::new(seismic::Workers::of_the_host());
+        let workers = device.formation_workers();
         device.staff(Some(workers.clone()));
         Self { device, workers }
     }
@@ -6654,6 +6654,8 @@ mod estimated_times_tests {
                 key_heads: 8,
                 value_heads: 16,
                 width,
+                value_width: width,
+                householder_steps: 1,
                 convolution_width: 4,
                 decay_width: 1,
                 scopes: Vec::new(),

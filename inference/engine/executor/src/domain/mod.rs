@@ -2592,6 +2592,14 @@ impl ExecutorDomain<NativeFamily> {
 }
 
 impl<F: ProgramFamily> ExecutorDomain<F> {
+    /// Whether retained checkpoints from this domain's target store support
+    /// zero-copy interior forking at arbitrary positions without dedicated
+    /// interior checkpoints (true only for pure causal KV models without
+    /// recurrent state or sliding-window domains).
+    pub fn supports_unbounded_interior_fork(&self) -> bool {
+        self.target_store.supports_unbounded_interior_fork()
+    }
+
     /// The target launches graphs were sealed for: the launch row bound and
     /// the target store's span limit.
     fn target_class_limits(&self) -> crate::batching::ClassLimits {
@@ -2634,6 +2642,12 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     /// fit in device VRAM.
     pub fn parks_drafter_for_prefill(&self) -> bool {
         self.execution.load().parks_drafter_for_prefill()
+    }
+
+    /// Finite sliding-window bound of the attached drafter head
+    /// (`StateResourcePlan::head_window`), e.g. `Some(128)` for DSpark.
+    pub fn head_window(&self) -> Option<usize> {
+        self.execution.resources().head_window()
     }
 
     /// Whether the optional drafter head is currently bound on the device.

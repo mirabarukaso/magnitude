@@ -1,7 +1,7 @@
 import { Effect, Option } from "effect"
 import { describe, expect, it, vi } from "vitest"
 import { HuggingFaceFormModelIdSchema, ModelSourceUnavailable } from "@magnitudedev/sdk"
-import { acquisitionHint, parseModelPart, pull, pullPart, pullJson, readSearch, renderInspection, renderPull, type PullResult } from "./hugging-face-runtime"
+import { acquisitionHint, parseModelPart, pull, pullPart, pullJson, readSearch, renderInspection, renderPull, renderSearch, type PullResult } from "./hugging-face-runtime"
 import type { CliModelsClient } from "./inference-client"
 import { parseDrafterArgument, parsePullReference } from "./model-references"
 import { fitsAssessment, makeHardware, makeInspection, TEST_REPOSITORY } from "./fixtures/inference"
@@ -65,10 +65,10 @@ describe("adding a Hugging Face version through pull", () => {
       .toBe(`Download: magnitude models pull ${TEST_REPOSITORY}:Q4_K_P`)
   })
 
-  const addedResult = (outcome: "Started" | "AlreadyOnThisComputer"): PullResult => ({
+  const addedResult = (outcome: "Started" | "AlreadyOnThisComputer", versionRequested = false): PullResult => ({
     _tag: "HuggingFace",
     repository: TEST_REPOSITORY,
-    versionRequested: false,
+    versionRequested,
     added: {
       modelId: catalogModel,
       version: "Q4_K_P",
@@ -80,7 +80,14 @@ describe("adding a Hugging Face version through pull", () => {
 
   it("renders started and already-on-disk Hugging Face pull outcomes", () => {
     expect(renderPull(addedResult("Started"))).toBe([
-      `Downloading ${TEST_REPOSITORY}:Q4_K_P (the recommended version).`,
+      `Downloading ${TEST_REPOSITORY}:Q4_K_P (the recommended version)`,
+      "Drafter: none",
+      `Model ID: ${catalogModel}`,
+      `Check progress: magnitude models show ${catalogModel}`,
+      "",
+    ].join("\n"))
+    expect(renderPull(addedResult("Started", true))).toBe([
+      `Downloading ${TEST_REPOSITORY}:Q4_K_P`,
       "Drafter: none",
       `Model ID: ${catalogModel}`,
       `Check progress: magnitude models show ${catalogModel}`,
@@ -128,7 +135,7 @@ describe("downloading one model part", () => {
     expect(downloadModelPart).toHaveBeenCalledWith({ modelId: catalogModel, part: "Projector" })
     expect(syncLocalModel).not.toHaveBeenCalled()
     expect(renderPull(result)).toBe([
-      `Downloading only the image input for ${catalogModel}.`,
+      `Downloading only the image input for ${catalogModel}`,
       `Check progress: magnitude models show ${catalogModel}`,
       "",
     ].join("\n"))
@@ -196,7 +203,7 @@ describe("Hugging Face search sort and filter", () => {
             { repository: "org/slow-gguf", commit: "c1", displayName: "Slow 32B", downloads: 500, gated: false, private: false, uploader: "org", architecture: Option.none(), developer: Option.none(), base: Option.none(), versionCount: Option.some(4) },
             { repository: "org/fast-gguf", commit: "c2", displayName: "Fast 4B", downloads: 100, gated: false, private: false, uploader: "org", architecture: Option.none(), developer: Option.none(), base: Option.none(), versionCount: Option.some(4) },
           ],
-          nextCursor: Option.none(),
+          nextCursor: Option.some("page-2"),
         }),
         checkHuggingFaceRepository: ({ repository }: { readonly repository: string }) => Effect.succeed(
           repository === "org/slow-gguf"
@@ -207,10 +214,21 @@ describe("Hugging Face search sort and filter", () => {
       },
     } as unknown as CliModelsClient
 
-    const sorted = await Effect.runPromise(readSearch(client, "qwen", Option.none(), Option.none(), {
+    const sorted = await Effect.runPromise(readSearch(client, "qwen test", Option.some(10), Option.none(), {
       sort: "speed",
       filter: { fitsOnly: true, minSpeed: 40 },
     }))
     expect(sorted.response.results.map(result => result.repository)).toEqual(["org/fast-gguf"])
+    const nextPage = "More results: magnitude models search --more page-2 --limit 10 --sort speed --fits --min-speed 40 -- 'qwen test'"
+    expect(renderSearch(sorted).trimEnd().split("\n").at(-1)).toBe(nextPage)
+
+    const empty = await Effect.runPromise(readSearch(client, "qwen test", Option.some(10), Option.none(), {
+      filter: { fitsOnly: false, minSpeed: 100 },
+    }))
+    expect(renderSearch(empty)).toBe([
+      "No models on this page match the selected filters.",
+      "More results: magnitude models search --more page-2 --limit 10 --min-speed 100 -- 'qwen test'",
+      "",
+    ].join("\n"))
   })
 })

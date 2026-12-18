@@ -1134,7 +1134,6 @@ impl Steps {
     /// begins only once the step a flight before it ended), far fewer than
     /// 2^32, so at most one has it; none where that step has ended, or none
     /// such has begun.
-    #[cfg(test)]
     pub(in crate::experts) fn of_low_word(&self, low: i32) -> Option<Step> {
         let state = self.lock();
         let span = state.frontier..=state.last;
@@ -2260,6 +2259,14 @@ impl ExpertStep {
             &[],
         );
         step
+    }
+
+    /// Probe whether this step's shared watcher currently has zero running
+    /// steps (`Steps::idle`), matching `ExpertBank::execute_shrink(SyncReclaim)`.
+    #[cfg(test)]
+    pub(crate) fn idle_probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || shared.steps_idle()
     }
 
     /// A watcher's shared state of no layer, of `places` chain places flying

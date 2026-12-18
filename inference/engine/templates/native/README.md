@@ -232,6 +232,30 @@ to eliminate GBNF overlap and streaming retraction, omits redundant leading `spa
 wildcards in `muse-glimmer.cpp`, aligns Gemma 4's `REQUIRED` PEG parser with its GBNF, and gates
 DeepSeek V4/V4.1 `response_format` Jinja context injection on `!require_tools`.
 
+Patch 0046 removes redundant trailing/surrounding `space` around greedy `until`/`until_one_of`
+scanners in `qwen3-coder.cpp`, `deepseek.cpp`, `gigachat-v3.cpp`, and `minicpm5.cpp`, and filters
+subsumed superstring delimiters in `gbnf_excluding_grammar` (`common/peg-parser.cpp`). Appending
+`space` after a scanner that already matches all whitespace (or keeping a superstring delimiter
+starting with `\n\n` alongside its suffix) creates an ambiguous whitespace DFA state that defeats
+llguidance's `bias_cache` and `SlicedBiasComputer` on every whitespace/content transition.
+
+Patch 0047 adds Mistral 5 ("NemoChonk", Tekken v15) detection, `enable_thinking: false` handling,
+and media-marker masking in `common/chat.cpp` and `common/parsers/ministral3.cpp`. Templates
+carrying `[MODEL_SETTINGS]` and `[CALL_ID]` route through the Ministral 3 parser with
+`MODEL_SETTINGS` JSON-schema injection, closed-prefix `[THINK][/THINK]` prefill with reasoning
+extraction disabled when `enable_thinking` is explicitly `false`, and recursive key+value `[IMG]`
+masking across `messages`, `tools`, `additional_context`, and `extra_context` with exact
+placeholder-count verification so literal `[IMG]` text inside user messages or `json_schema`
+definitions cannot collide with typed image placeholders.
+
+Patch 0048 writes a float as Python does, as upstream's `77390baa1` and `ad10e73c0` (llama.cpp PRs
+#30362 and #33820) do: the shortest digits that read back as the same value, with `.0` on a whole
+number, in `tojson`, the `string` filter, `{{ x }}`, `~` and `join`. The extracted revision wrote six
+significant digits in `tojson` and `string` (`126.9779692` became `126.978`, `1234567.89` became
+`1.23457e+06`, `2.0` became `2`) and six decimals in output (`1.5e-07` became `0.0`), so a float in
+a tool definition or in the arguments of a tool call in the history reached the model as another
+number.
+
 To refresh the extraction, use the provenance record and patch series in a maintainer workflow,
 then check in the resulting patched sources. Source preparation is deliberately not part of a
 consumer build.

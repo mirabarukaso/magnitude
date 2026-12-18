@@ -704,6 +704,13 @@ impl State {
         }
     }
 
+    fn add_prefix_stop(&mut self, stop: usize) {
+        match self {
+            Self::Between(generation, _) => generation.add_prefix_stop(stop),
+            Self::Parked(round, ..) => round.add_prefix_stop(stop),
+        }
+    }
+
     fn wait(&self) -> Option<Wait> {
         match self {
             Self::Between(_, Stage::NonResident(wait) | Stage::Pending(_, wait))
@@ -739,6 +746,13 @@ impl Membership {
         match self {
             Self::Generation(generation) => generation,
             Self::Started(round) => round.generation(),
+        }
+    }
+
+    fn add_prefix_stop(&mut self, stop: usize) {
+        match self {
+            Self::Generation(generation) => generation.add_prefix_stop(stop),
+            Self::Started(round) => round.add_prefix_stop(stop),
         }
     }
 
@@ -1412,6 +1426,38 @@ fn trace_flights_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("MAGNITUDE_TRACE_FLIGHTS").is_some())
 }
 
+/// Prefix cache pinning state shared with the domain's synchronous
+/// `PrefixReclaimer` without borrowing `Service`.
+#[derive(Default)]
+struct PinnedPrefixes {
+    /// Prefix entry IDs held by live resident requests (soft preference:
+    /// evicted last under genuine capacity deficits).
+    held: BTreeSet<u64>,
+    /// Prefix entry ID whose `Rc<ResumeState>` is actively pinned on the stack
+    /// during `open_state_at` (hard exclusion: evicting it while the stack `Rc`
+    /// lives frees zero bytes and would orphan or prematurely destroy the hit).
+    opening: Option<u64>,
+}
+
+/// RAII guard clearing [`PinnedPrefixes::opening`] when `open_state_at` exits.
+struct OpeningPrefixGuard {
+    pinned: std::rc::Rc<std::cell::RefCell<PinnedPrefixes>>,
+}
+
+impl Drop for OpeningPrefixGuard {
+    fn drop(&mut self) {
+        self.pinned.borrow_mut().opening = None;
+    }
+}
+
+/// Prefix metadata captured atomically from a [`PrefixHit`] before calling
+/// `open_state_at`, eliminating any post-open re-lookup into `prefix_cache`.
+struct OpenedPrefix {
+    id: u64,
+    position: usize,
+    method: magnitude_generation::MethodCheckpoint,
+}
+
 /// Everything the owner holds except its pipeline.
 struct Service<F: ProgramFamily> {
     scheduler: Scheduler,
@@ -1420,10 +1466,10 @@ struct Service<F: ProgramFamily> {
     epoch: AvailabilityEpoch,
     now: u64,
     prefix_cache: std::rc::Rc<std::cell::RefCell<PrefixCache<std::rc::Rc<ResumeState>>>>,
-    /// Snapshot of prefix entry IDs currently held by live resident requests,
-    /// read by the domain's synchronous `PrefixReclaimer` without borrowing
-    /// `Service`.
-    pinned_prefixes: std::rc::Rc<std::cell::RefCell<BTreeSet<u64>>>,
+    /// Snapshot of prefix entry IDs currently held by live resident requests
+    /// (plus any prefix actively being opened in `open_state_at`), read by the
+    /// domain's synchronous `PrefixReclaimer` without borrowing `Service`.
+    pinned_prefixes: std::rc::Rc<std::cell::RefCell<PinnedPrefixes>>,
     /// What the owner holds of memory between flights ([`between_flights`]).
     memory: BetweenFlights,
     /// The model unloaded for memory since the run last asked
@@ -1437,6 +1483,10 @@ struct Service<F: ProgramFamily> {
     /// Most recent 1-row-per-sequence plain target decode step duration
     /// (seconds), consumed once by runtime drafter yield counterfactual verification.
     last_plain_step_seconds: Option<f64>,
+    /// Most recent adaptive drafting signal observed from an active or just-retired
+    /// request, so idle-boundary `evaluate_runtime_drafter_yield` (`self.requests.is_empty()`)
+    /// can trigger Trigger A runtime drafter yield cleanly without mid-request stalls.
+    last_adaptive_yield_signal: Option<magnitude_executor::DrafterYieldSignal>,
     /// Boxed as it is made (`ExecutorDomain::with_family`). Declared last so
     /// `requests` and `prefix_cache` (which may hold `OwnedTensor`-backed
     /// `FeatureRef`s and `StateCheckpoint`s) drop while the domain's ledger
@@ -1536,6 +1586,12 @@ impl ReadingState {
     }
 }
 
+const ACTIVE_MIN_REREAD: Duration = Duration::from_millis(50);
+const ACTIVE_MAX_REREAD: Duration = Duration::from_secs(1);
+const OPPORTUNITY_REREAD: Duration = Duration::from_secs(2);
+const PENDING_RETRY_MIN_REREAD: Duration = Duration::from_millis(25);
+const PENDING_RETRY_MAX_REREAD: Duration = Duration::from_millis(50);
+
 /// Maximum interval between synchronous OS/driver memory readings during
 /// steady-state decode when our own `holdings_generation()` has not moved
 /// (external pressure, completed resizes, owed readings, and holdings changes
@@ -1564,6 +1620,15 @@ pub struct BetweenFlights {
     /// Whether a memory reading is owed and whether the worker is waking from
     /// an idle [`Reread::Settled`] period.
     reading: ReadingState,
+    /// Whether the worker currently holds a live scheduled reread timer
+    /// (`Rereading::Scheduled`): armed when `Owner::run` returns
+    /// `Reread::Stands` or `Reread::After`, cleared when `Owner::run` returns
+    /// `Reread::Settled` (including while a flight is in progress) or when
+    /// `Owner::reread` consumes a fired timer (`Rereading::Fired`). Prevents
+    /// an idle owner from returning `Reread::Unread` into a disarmed worker
+    /// while `admission_waits`, an active/opportunity standing, or a deferred
+    /// owed reading (`MemoryReading::Beside`) still requires a wake (#660).
+    worker_rereading: bool,
     /// The domain's `holdings_generation()` at the last completed memory
     /// reading: lets a pure speculative `Head` flight boundary skip redundant
     /// synchronous OS/driver reads when our own holdings did not change.
@@ -1595,6 +1660,7 @@ impl BetweenFlights {
             admission_waits: false,
             reclaim_pending: false,
             reading: ReadingState::Owed,
+            worker_rereading: false,
             last_read_holdings: None,
             last_read_at: None,
         }
@@ -1697,7 +1763,7 @@ impl<F: ProgramFamily> Owner<F> {
         // The OS's pressure events wake the owner, whose run reads memory.
         domain.watch_pressure(wakes.pressure());
         let prefix_cache = std::rc::Rc::new(std::cell::RefCell::new(PrefixCache::new(capacity)));
-        let pinned_prefixes = std::rc::Rc::new(std::cell::RefCell::new(BTreeSet::new()));
+        let pinned_prefixes = std::rc::Rc::new(std::cell::RefCell::new(PinnedPrefixes::default()));
         {
             let cache = std::rc::Rc::downgrade(&prefix_cache);
             let pinned = std::rc::Rc::downgrade(&pinned_prefixes);
@@ -1705,8 +1771,10 @@ impl<F: ProgramFamily> Owner<F> {
                 let (Some(cache), Some(pinned)) = (cache.upgrade(), pinned.upgrade()) else {
                     return false;
                 };
-                let held = pinned.borrow();
-                let evicted = cache.borrow_mut().evict_one(&held);
+                let pinned = pinned.borrow();
+                let evicted = cache
+                    .borrow_mut()
+                    .evict_one_excluding(&pinned.held, pinned.opening);
                 evicted
             }));
             let cache = std::rc::Rc::downgrade(&prefix_cache);
@@ -1729,6 +1797,7 @@ impl<F: ProgramFamily> Owner<F> {
                 wakes,
                 pre_submit: None,
                 last_plain_step_seconds: None,
+                last_adaptive_yield_signal: None,
             },
             pipeline: Pipeline::Idle(bindings),
         })
@@ -1900,6 +1969,7 @@ impl<F: ProgramFamily> Owner<F> {
     /// The worker's timed reading of memory is due ([`Reread`]): the next
     /// run reads memory.
     pub fn reread(&mut self) {
+        self.service.memory.worker_rereading = false;
         self.service.memory.reading.owe();
         if std::mem::take(&mut self.service.memory.reclaim_pending) {
             self.service.advance_epoch();
@@ -1960,6 +2030,18 @@ impl<F: ProgramFamily> Owner<F> {
         match service.drive(pipeline, now) {
             Ok((pipeline, ran)) => {
                 if let Pipeline::Idle(_) = &pipeline {
+                    assert!(
+                        ran.unload
+                            || (!service.memory.admission_waits
+                                && !service.memory.reclaim_pending
+                                && !service.memory.reading.is_owed())
+                            || service.memory.worker_rereading,
+                        "invariant violated: an idle owner exited with admission_waits={}, reclaim_pending={}, reading_owed={} without an armed reread timer (reread={:?})",
+                        service.memory.admission_waits,
+                        service.memory.reclaim_pending,
+                        service.memory.reading.is_owed(),
+                        ran.reread,
+                    );
                     service.check_no_unwakeable_wait();
                 }
                 Ok((Owner { service, pipeline }, ran))
@@ -2065,6 +2147,8 @@ impl<F: ProgramFamily> Service<F> {
         let is_idle = members.is_none();
         let (prefix, stage) = if prefix_cache {
             let plan = self.plan_branches(path, generation.resume_bound(), &cache_points, members);
+            let stops: Vec<usize> = plan.branches.iter().copied().collect();
+            generation.set_prefix_stops(&stops);
             let stage = match plan.awaited {
                 Some((producer, through)) => Stage::AwaitingPrefix { producer, through },
                 None => Stage::NonResident(None),
@@ -2113,7 +2197,7 @@ impl<F: ProgramFamily> Service<F> {
         path: PrefixPath,
         bound: usize,
         cache_points: &[usize],
-        members: Option<&mut BTreeMap<RequestId, Member>>,
+        mut members: Option<&mut BTreeMap<RequestId, Member>>,
     ) -> BranchPlan {
         let resumed = self.prefix_cache.borrow().deepest(path, bound);
         let mut branches = BTreeSet::new();
@@ -2122,10 +2206,36 @@ impl<F: ProgramFamily> Service<F> {
                 plan_declared(&mut branches, point, resumed, path.len());
             }
         }
+        // When retained checkpoints are endpoint-only (hybrid/recurrent or
+        // sliding-window models, or drafter-coupled states where interior
+        // forking is impossible), plan pass-aligned periodic interior
+        // checkpoints so a follow-up request sharing a long single-message
+        // document prefix with a different trailing question hits the deepest
+        // stride checkpoint instead of cold-prefilling from token 0 (#532),
+        // without ever splitting a streamed MoE prompt-group pass.
+        let endpoint_only = !self.domain.supports_unbounded_interior_fork()
+            || path.method() != MethodChoice::Plain;
+        if endpoint_only && self.prefix_cache.borrow().max_entries() > 0 {
+            let chunk_rows = self
+                .domain
+                .fitting_prefill_rows(self.scheduler.limits().prefill_tokens().max(1))
+                .max(1);
+            let pass_tokens = chunk_rows.saturating_mul(self.domain.prompt_group_places().get());
+            let stride = crate::prefix_cache::periodic_checkpoint_stride(pass_tokens);
+            let cache = self.prefix_cache.borrow();
+            crate::prefix_cache::plan_periodic_checkpoints(
+                &mut branches,
+                path,
+                resumed,
+                stride,
+                |point| cache.holds(path, point),
+            );
+        }
         let mut deepest = self.prefix_cache.borrow().shared_boundary(path);
         // The deepest shared prefix a live peer is still prefilling toward
         // and will cache at its branch point, with that peer's identity.
         let mut in_flight: Option<(RequestId, usize)> = None;
+        let mut added_peer_stops: Vec<(RequestId, usize)> = Vec::new();
         let live = self
             .requests
             .iter_mut()
@@ -2135,6 +2245,7 @@ impl<F: ProgramFamily> Service<F> {
             })
             .chain(
                 members
+                    .as_deref_mut()
                     .into_iter()
                     .flat_map(|members| members.iter_mut())
                     .filter_map(|(&id, member)| {
@@ -2145,12 +2256,16 @@ impl<F: ProgramFamily> Service<F> {
         for (peer_id, prefix, generation, outside) in live {
             let shared = path.shared_with_prompt_of(PrefixPath::of(generation));
             deepest = deepest.max(shared);
+            let before_len = prefix.branches.len();
             plan_branch(
                 &mut prefix.branches,
                 shared,
                 generation.resident_position(),
                 generation.prompt().len(),
             );
+            if prefix.branches.len() > before_len {
+                added_peer_stops.push((peer_id, shared));
+            }
             if let Some(stop) = peer_stop(&prefix.branches, shared) {
                 // A round member is resident; a request outside the
                 // pipeline may not be yet.
@@ -2165,6 +2280,13 @@ impl<F: ProgramFamily> Service<F> {
                 if computes && in_flight.is_none_or(|(_, best)| stop > best) {
                     in_flight = Some((peer_id, stop));
                 }
+            }
+        }
+        for (peer_id, stop) in added_peer_stops {
+            if let Some(request) = self.requests.get_mut(&peer_id) {
+                request.state.add_prefix_stop(stop);
+            } else if let Some(member) = members.as_deref_mut().and_then(|m| m.get_mut(&peer_id)) {
+                member.state.add_prefix_stop(stop);
             }
         }
         if !worthwhile(deepest, resumed, path.len()) {
@@ -2211,7 +2333,7 @@ impl<F: ProgramFamily> Service<F> {
     }
 
     fn sync_pinned_prefixes(&self, members: Option<&BTreeMap<RequestId, Member>>) {
-        *self.pinned_prefixes.borrow_mut() = self.held_entries(members);
+        self.pinned_prefixes.borrow_mut().held = self.held_entries(members);
     }
 
     /// Whether `peer` is a live, prefix-compatible producer still computing
@@ -2399,7 +2521,11 @@ impl<F: ProgramFamily> Service<F> {
                         if let Some(trace) = &mut self.pre_submit {
                             trace.drive_exits += 1;
                         }
-                        return Ok((Pipeline::InFlight(round, active), self.ran(true, unload)));
+                        let ran = match self.ran(true, unload) {
+                            Ok(ran) => ran,
+                            Err(error) => return Err((Some(round.members), error)),
+                        };
+                        return Ok((Pipeline::InFlight(round, active), ran));
                     }
                     // Reconciling runs in-memory boundary bookkeeping and
                     // submits the round's next flight; routine OS/driver reads
@@ -2418,7 +2544,10 @@ impl<F: ProgramFamily> Service<F> {
                     // select, and observing again would decide it again.
                     if unload {
                         self.publish_ready().map_err(|error| (None, error))?;
-                        return Ok((Pipeline::Idle(bindings), self.ran(false, true)));
+                        return Ok((
+                            Pipeline::Idle(bindings),
+                            self.ran(false, true).map_err(|error| (None, error))?,
+                        ));
                     }
                     let t_pub = self.pre_submit.is_some().then(Instant::now);
                     self.publish_ready().map_err(|error| (None, error))?;
@@ -2437,18 +2566,42 @@ impl<F: ProgramFamily> Service<F> {
                         }
                         Selected::Retry => Pipeline::Idle(bindings),
                         Selected::Empty => {
-                            if std::mem::take(&mut deferred_boundary) {
-                                self.step(Some(&mut bindings), true).map_err(|error| (None, error))?;
+                            let had_admission_wait = self.memory.admission_waits;
+                            let holdings_changed_under_wait = had_admission_wait
+                                && self.memory.last_read_holdings
+                                    != Some(self.domain.byte_holdings_generation());
+                            let boundary = std::mem::take(&mut deferred_boundary)
+                                || holdings_changed_under_wait;
+                            let idle_drafter_check = self.requests.is_empty()
+                                && (self.last_adaptive_yield_signal.is_some()
+                                    || self.domain.drafter_is_runtime_yielded());
+                            if boundary || idle_drafter_check {
+                                self.step(Some(&mut bindings), boundary)
+                                    .map_err(|error| (None, error))?;
                                 unload |= std::mem::take(&mut self.unloaded);
                                 if unload {
                                     self.publish_ready().map_err(|error| (None, error))?;
-                                    return Ok((Pipeline::Idle(bindings), self.ran(false, true)));
+                                    return Ok((
+                                        Pipeline::Idle(bindings),
+                                        self.ran(false, true).map_err(|error| (None, error))?,
+                                    ));
+                                }
+                                // If retiring a finished request or settling yields
+                                // just cleared `admission_waits`, re-enter selection
+                                // immediately so waiting requests launch without
+                                // waiting for a timer tick.
+                                if had_admission_wait
+                                    && !self.memory.admission_waits
+                                    && !self.requests.is_empty()
+                                {
+                                    pipeline = Pipeline::Idle(bindings);
+                                    continue;
                                 }
                             }
                             // Waiting for work is no launch's service.
                             self.domain.host_idle();
                             self.pre_submit = None;
-                            let ran = self.ran(false, unload);
+                            let ran = self.ran(false, unload).map_err(|error| (None, error))?;
                             if ran.reread == Reread::Settled {
                                 self.memory.reading.mark_settled(self.domain.readings_generation());
                             }
@@ -2473,25 +2626,45 @@ impl<F: ProgramFamily> Service<F> {
     }
 
     /// What the run came to. A flight in progress, or an unload, owes no
-    /// timed reading (the flight's boundary reads next); otherwise the
-    /// last step that read memory this run sets it, and a run that read
-    /// none leaves it as it was.
-    fn ran(&mut self, in_flight: bool, unload: bool) -> Ran {
+    /// timed reading (`Reread::Settled`, clearing `worker_rereading`);
+    /// otherwise the last step that read memory this run sets it, and when
+    /// the worker has no live scheduled timer (`!worker_rereading` — e.g.
+    /// right after transitioning `InFlight -> Idle` within the steady-state
+    /// read interval, or after `Event::Reread` hit `MemoryReading::Beside`)
+    /// or `reclaim_pending` / `reading.is_owed()` / `admission_waits` stands,
+    /// `ran` re-derives the standing `Reread` so the worker never parks
+    /// unwakeable on the condvar (#660).
+    fn ran(&mut self, in_flight: bool, unload: bool) -> Result<Ran, RequestError> {
         let reread = std::mem::replace(&mut self.reread, Reread::Unread);
-        let reread = match in_flight || unload {
-            true => Reread::Settled,
-            false if self.memory.reclaim_pending
-                && matches!(reread, Reread::Unread | Reread::Settled) =>
-            {
-                Reread::Stands {
-                    cost: Duration::from_millis(25),
-                    changed: true,
-                    ceiling: Some(Duration::from_millis(50)),
-                }
-            }
-            false => reread,
+        let short_retry = || Reread::Stands {
+            cost: PENDING_RETRY_MIN_REREAD,
+            changed: true,
+            ceiling: Some(PENDING_RETRY_MAX_REREAD),
         };
-        Ran { in_flight, unload, reread }
+        let reread = if in_flight || unload {
+            Reread::Settled
+        } else {
+            let needs_short_retry = self.memory.reclaim_pending || self.memory.reading.is_owed();
+            match reread {
+                Reread::Stands { .. } | Reread::After(_) => reread,
+                Reread::Settled if needs_short_retry => short_retry(),
+                Reread::Settled if self.memory.admission_waits => {
+                    self.standing_reread(ACTIVE_MIN_REREAD, false)?
+                }
+                Reread::Settled => Reread::Settled,
+                Reread::Unread if needs_short_retry => short_retry(),
+                Reread::Unread if !self.memory.worker_rereading => {
+                    self.standing_reread(ACTIVE_MIN_REREAD, false)?
+                }
+                Reread::Unread => Reread::Unread,
+            }
+        };
+        match reread {
+            Reread::Stands { .. } | Reread::After(_) => self.memory.worker_rereading = true,
+            Reread::Settled => self.memory.worker_rereading = false,
+            Reread::Unread => {}
+        }
+        Ok(Ran { in_flight, unload, reread })
     }
 }
 
@@ -2641,14 +2814,29 @@ trait MemoryStep: MemoryHost + Sized {
         let changed = preempted
             || waited != response.admission_waits
             || self.domain().memory_generation() != read.generation;
-        const ACTIVE_MIN_REREAD: std::time::Duration = std::time::Duration::from_millis(50);
-        const ACTIVE_MAX_REREAD: std::time::Duration = std::time::Duration::from_secs(1);
-        const OPPORTUNITY_REREAD: std::time::Duration = std::time::Duration::from_secs(2);
-        let reread = match self.domain().memory_standing().map_err(classify_domain_error)? {
+        let reread = self.standing_reread(read.cost, changed)?;
+        Ok(Observed { unload: false, reread })
+    }
+
+    /// Derive the idle timed-reread schedule from the current memory standing.
+    /// While `admission_waits` holds new work back, the standing is always at
+    /// least `Active` even if preemption or cache shedding just relieved the
+    /// shortage, because only a subsequent reading clears `admission_waits`
+    /// (#660).
+    fn standing_reread(&mut self, cost: Duration, changed: bool) -> Result<Reread, RequestError> {
+        let standing = if self.memory().admission_waits {
+            magnitude_executor::MemoryStanding::Active
+        } else {
+            self.domain().memory_standing().map_err(classify_domain_error)?
+        };
+        Ok(match standing {
             magnitude_executor::MemoryStanding::Active => Reread::Stands {
-                cost: read.cost.max(ACTIVE_MIN_REREAD),
+                cost: cost.max(ACTIVE_MIN_REREAD),
                 changed,
-                ceiling: self.domain().others_interval().map(|interval| interval.clamp(ACTIVE_MIN_REREAD, ACTIVE_MAX_REREAD)),
+                ceiling: self
+                    .domain()
+                    .others_interval()
+                    .map(|interval| interval.clamp(ACTIVE_MIN_REREAD, ACTIVE_MAX_REREAD)),
             },
             magnitude_executor::MemoryStanding::Opportunity => Reread::Stands {
                 cost: OPPORTUNITY_REREAD,
@@ -2656,8 +2844,7 @@ trait MemoryStep: MemoryHost + Sized {
                 ceiling: Some(OPPORTUNITY_REREAD),
             },
             magnitude_executor::MemoryStanding::Settled => Reread::Settled,
-        };
-        Ok(Observed { unload: false, reread })
+        })
     }
 
     /// A resize of `tier`'s storage begun for `cause`, `held` the bytes the
@@ -3273,10 +3460,25 @@ impl<F: ProgramFamily> Service<F> {
                 .domain
                 .streamed_verify_prior(requests.len())
                 .map_err(|error| (None, classify_domain_error(error)))?;
+            let partial_bank = self.domain.is_partial_expert_bank();
+            let cover_reading = self.domain.expert_cover().is_some_and(|cover| cover.reading);
             let prices = self.domain.launch_prices().cloned();
             for id in &requests {
                 let gen = self.requests[id].state.generation();
-                gen.observe_streamed_prior(prior.clone());
+                // Always propagate live `cover_reading` unconditionally on every
+                // decode step, decoupled from `Option<StreamedVerifyPrior>`, so
+                // a transient `None` prior on a partial bank (e.g. right after
+                // cover completion or a bank resize) can never freeze
+                // `cover_reading = true`.
+                gen.observe_cover_reading(cover_reading);
+                // On a partial expert bank, `streamed_verify_prior()` temporarily
+                // returns `None` right after a bank resize until the watcher
+                // observes its first post-resize shadow miss. Never wipe proven
+                // `target_costs` or `verify_prior` across that transient gap;
+                // only clear `verify_prior` when the load is actually resident.
+                if prior.is_some() || !partial_bank {
+                    gen.observe_streamed_prior(prior.clone());
+                }
                 gen.observe_launch_prices(prices.clone());
             }
         }
@@ -3552,35 +3754,39 @@ impl<F: ProgramFamily> Service<F> {
                 let Some(unchained) = this.domain.unchained(bindings) else {
                     return Ok(Ok(None));
                 };
-                let hit = match prefix {
+                let matched = match prefix {
                     true => this
                         .prefix_cache
                         .borrow_mut()
                         .lookup(PrefixPath::of(&generation), generation.resume_bound())
-                        .map_err(invariant("prefix cache"))?,
+                        .map_err(invariant("prefix cache"))?
+                        .map(|hit| {
+                            (
+                                OpenedPrefix {
+                                    id: hit.id(),
+                                    position: hit.position(),
+                                    method: hit.method().clone(),
+                                },
+                                std::rc::Rc::clone(hit.state()),
+                            )
+                        }),
                     false => None,
                 };
-                let from_state = match hit {
-                    Some(hit) => Some((
-                        std::rc::Rc::clone(
-                            this.prefix_cache
-                                .borrow()
-                                .entry(hit)
-                                .map_err(invariant("prefix cache"))?
-                                .state(),
-                        ),
-                        hit.position(),
-                    )),
-                    None => None,
-                };
                 this.sync_pinned_prefixes(None);
-                if let Some(hit) = hit {
-                    this.pinned_prefixes.borrow_mut().insert(hit.id());
-                }
-                let from = from_state
+                let _opening_guard = matched.as_ref().map(|(opened, _)| {
+                    let mut pinned = this.pinned_prefixes.borrow_mut();
+                    pinned.held.insert(opened.id);
+                    pinned.opening = Some(opened.id);
+                    OpeningPrefixGuard {
+                        pinned: std::rc::Rc::clone(&this.pinned_prefixes),
+                    }
+                });
+                let from = matched
                     .as_ref()
-                    .map(|(state, pos)| (state.as_ref(), *pos));
-                Ok(this.domain.open_state_at(unchained, id, from, rows).map(|encodes| Some((hit, encodes))))
+                    .map(|(opened, state)| (state.as_ref(), opened.position));
+                let opened = this.domain.open_state_at(unchained, id, from, rows);
+                let opened_prefix = matched.map(|(opened, _)| opened);
+                Ok(opened.map(|encodes| Some((opened_prefix, encodes))))
             };
         let first = open(self, bindings).map_err(fatal)?;
         // Protect the idle drafter only when this request actually uses
@@ -3628,7 +3834,7 @@ impl<F: ProgramFamily> Service<F> {
                 )
                 .map_err(fatal)?;
         }
-        let (hit, encodes) = match relieved.current {
+        let (opened_prefix, encodes) = match relieved.current {
             Ok(Some(opened)) => opened,
             Ok(None) => return Ok(Residency::Waiting(generation, Wait { at: self.epoch, on: WaitsOn::Chain })),
             // New work waits for memory a change of ours will free.
@@ -3644,12 +3850,8 @@ impl<F: ProgramFamily> Service<F> {
                 return Ok(Residency::Failed(generation));
             }
         };
-        let resumed = match hit {
-            Some(hit) => self
-                .prefix_cache
-                .borrow()
-                .entry(hit)
-                .and_then(|cached| generation.resume_at(Some((hit.position(), cached.method())))),
+        let resumed = match &opened_prefix {
+            Some(prefix) => generation.resume_at(Some((prefix.position, &prefix.method))),
             None => generation.resume_at(None),
         };
         if let Err(error) = resumed {
@@ -3671,7 +3873,7 @@ impl<F: ProgramFamily> Service<F> {
             return Err(fatal(invariant("stored table prefetch")(error)));
         }
         if let Some(prefix) = &mut record.prefix {
-            prefix.source = hit.map(|hit| hit.id());
+            prefix.source = opened_prefix.map(|prefix| prefix.id);
         }
         // Its host answers it admitted only now: one refused before this
         // never was.
@@ -4036,11 +4238,14 @@ impl<F: ProgramFamily> Service<F> {
             let held = self.held_entries(Some(&round.members));
             while matches!(current, Err(DomainError::StateCeiling { .. })) {
                 let released = self.prefix_cache.borrow_mut().release_unspared(&held);
-                assert!(
-                    released,
-                    "invariant violated: StateCeiling returned with no unspared prefix entry left to release"
-                );
                 current = self.fits(bindings, round, &group_);
+                if !released {
+                    assert!(
+                        !matches!(current, Err(DomainError::StateCeiling { .. })),
+                        "invariant violated: StateCeiling returned with no unspared prefix entry left to release"
+                    );
+                    break;
+                }
             }
         }
         // Optional drafter binding/work relieves cache only — never preempt
@@ -4135,7 +4340,7 @@ impl<F: ProgramFamily> Service<F> {
         group_: &OperationGroup,
     ) -> Result<(), DomainError> {
         let held = self.held_entries(Some(&round.members));
-        *self.pinned_prefixes.borrow_mut() = held.clone();
+        self.pinned_prefixes.borrow_mut().held = held.clone();
         let ceiling = {
             let cache = self.prefix_cache.borrow();
             cache
@@ -5064,10 +5269,18 @@ impl<F: ProgramFamily> Service<F> {
     /// Close a terminal request's executor state and forget it.
     fn retire(&mut self, id: RequestId) -> Result<(), RequestError> {
         if let Some(request) = self.requests.get(&id) {
-            request
-                .state
-                .generation()
-                .log_draft_summary(id, self.domain.drafter_is_runtime_yielded());
+            let gen = request.state.generation();
+            if gen.is_adaptive_draft() {
+                if let Some(stats) = gen.draft_runtime_stats() {
+                    self.last_adaptive_yield_signal = Some(magnitude_executor::DrafterYieldSignal {
+                        plain_streak: stats.plain_streak,
+                        draft_streak: stats.neural_streak,
+                        draft_tps: stats.draft_tps,
+                        plain_seconds: stats.plain_seconds,
+                    });
+                }
+            }
+            gen.log_draft_summary(id, self.domain.drafter_is_runtime_yielded());
             if request.record.error.is_some() {
                 self.invalidate_failed_prefixes(id);
             }
@@ -5110,9 +5323,7 @@ impl<F: ProgramFamily> Service<F> {
     /// no epoch advance can come, so a wait on memory standing then is an
     /// invariant violation, never a silent park.
     fn check_no_unwakeable_wait(&self) {
-        let under_way = self.memory.admission_waits
-            || self.memory.reclaim_pending
-            || self.memory.reading.is_owed()
+        let under_way = self.memory.worker_rereading
             || self.memory.tiers.iter().any(|tier| tier.began.is_some())
             || self.domain.releasing_slots();
         if under_way {
@@ -5275,14 +5486,25 @@ impl<F: ProgramFamily> MemoryHost for Service<F> {
                 any_adaptive = true;
                 if external_signal.is_none() {
                     if let Some(stats) = gen.draft_runtime_stats() {
-                        external_signal = Some(magnitude_executor::DrafterYieldSignal {
+                        let sig = magnitude_executor::DrafterYieldSignal {
                             plain_streak: stats.plain_streak,
                             draft_streak: stats.neural_streak,
                             draft_tps: stats.draft_tps,
                             plain_seconds: stats.plain_seconds,
-                        });
+                        };
+                        self.last_adaptive_yield_signal = Some(sig);
+                        external_signal = Some(sig);
                     }
                 }
+            }
+        }
+        // At a clean idle boundary (`self.requests.is_empty()`), consume the
+        // last adaptive signal captured before request retirement so Trigger A
+        // can yield unprofitable drafters without mid-request stalls.
+        if external_signal.is_none() && self.requests.is_empty() {
+            if let Some(sig) = self.last_adaptive_yield_signal.take() {
+                any_adaptive = true;
+                external_signal = Some(sig);
             }
         }
         if !any_adaptive && !self.domain.drafter_is_runtime_yielded() {
@@ -6413,10 +6635,12 @@ let Ok(residency) = service.make_resident(id, &mut record, generation, bindings)
         assert!(served.snapshot(id).is_none(), "the stopped request is retired");
         assert!(retirement.poll(Waker::noop()).is_ready());
         let sharing = prompt();
-        let hit = served.service.prefix_cache.borrow_mut().lookup(PrefixPath::of(&sharing), PROMPT).unwrap().expect("its prompt work is cached");
+        let mut cache = served.service.prefix_cache.borrow_mut();
+        let hit = cache.lookup(PrefixPath::of(&sharing), PROMPT).unwrap().expect("its prompt work is cached");
         assert_eq!(hit.position(), reached, "cached where it reached");
-        let cached = served.service.prefix_cache.borrow().entry(hit).unwrap().state().position();
+        let cached = hit.state().position();
         assert_eq!(cached, hit.position(), "the cached state holds exactly the prefix it is cached as");
+        drop(cache);
         drop(owner);
         std::fs::remove_dir_all(&directory).expect("the fixture's directory is removed");
     }
@@ -8334,6 +8558,214 @@ let Ok(residency) = service.make_resident(id, &mut record, generation, bindings)
         drop(filler);
     }
 
+    /// Regression test: when opening a request that hits the sole cached prefix
+    /// entry under a discrete VRAM pressure reserve (`admission_reserve_ceiling() < budget()`),
+    /// `open_state_at` triggers synchronous `CacheKind::Prefix` reclaim while
+    /// `from_state: Rc<ResumeState>` is pinned on the stack.
+    ///
+    /// Previously:
+    /// 1. `PrefixCache::evict_one(&held)` fell back to evicting the matched
+    ///    prefix hit itself even though `from_state` kept the `Rc` alive (0 bytes
+    ///    freed),
+    /// 2. `open_state_at` succeeded (`need_reclaim == 0`), and
+    /// 3. `make_resident` failed on a TOCTOU re-lookup `prefix_cache.entry(hit)`
+    ///    with `internal engine failure: residency: prefix hit is no longer cached`.
+    #[test]
+    fn make_resident_survives_synchronous_prefix_reclaim_during_open_state_at() {
+        use magnitude_executor::memory::ledger::CacheKind;
+        use std::time::{Duration, Instant};
+
+        let mut definition = fixtures::tiny_definition();
+        definition.decoder.context_limit = 4096;
+        let vocabulary = definition.decoder.vocabulary as usize;
+        let backend = fixtures::bank_backends()
+            .into_iter()
+            .find(|backend| format!("{backend:?}") == "Cpu")
+            .expect("CPU backend available");
+        let (domain, bindings) = fixtures::fixture_with_state_block_granules(
+            definition,
+            fixtures::limits(512, 1, false),
+            magnitude_executor::platform::DeviceRequest::Backend(backend),
+            1,
+        );
+        let limits = ServiceLimits {
+            prefill: PrefillAllowance::Explicit(512),
+            decode_tokens: 16,
+            decode_share: 0.5,
+            locality_seconds: 1.0,
+            conversations: std::num::NonZeroUsize::MIN,
+        };
+        let capacity = PrefixCacheCapacity {
+            max_entries: 4,
+            workload_state_bytes: u64::MAX,
+        };
+        let owner = Owner::with_prefix_cache_capacity(domain, bindings, limits, capacity, Arc::new(NoWakes)).unwrap();
+        let Owner { mut service, pipeline: Pipeline::Idle(mut bindings) } = owner else {
+            panic!("idle owner");
+        };
+
+        let make_gen_with = |tokens: Vec<TokenId>| {
+            let len = tokens.len();
+            let options = Options {
+                max_tokens: 16,
+                output_capacity: 4,
+                context_limit: 4096,
+                vocabulary,
+                stop_tokens: BTreeSet::new(),
+                suppressed_tokens: BTreeSet::new(),
+                sampling: Sampling::Greedy,
+                shaping: Shaping { temperature: 0.0, ..Default::default() },
+                seed: 0,
+                forced_quantum: 0,
+                method: MethodChoice::Plain,
+                end_of_generation: EndOfGeneration::Stop,
+                reasoning_budget: None,
+            };
+            Generation::new(tokens, InputLayout::new(len, vec![]).unwrap(), options, None).unwrap()
+        };
+
+        // 1. Retain one 512-token prefix checkpoint as the sole entry in `prefix_cache`
+        //    (spanning multiple KV slabs so an interior fork at 256 still leaves
+        //    tail slabs registered under `CacheKind::Prefix` when `open_state_at`
+        //    enters `back_reservation`).
+        let seed_req = RequestId::admitted();
+        service
+            .domain
+            .install_input(seed_req, PreparedModelInput::continuation_only())
+            .unwrap();
+        let unchained = service.domain.unchained(&mut bindings).expect("unchained");
+        service.domain.open_state(unchained, seed_req, None, 512).unwrap();
+        bindings = advance_to_reservation(&mut service.domain, bindings, seed_req, 512);
+        let seed_resume = service.domain.resume_state(seed_req).expect("seed resume");
+        service.domain.close(seed_req).unwrap();
+        let mut seed_tokens: Vec<TokenId> = (0..256)
+            .map(|i| TokenId(((i * 7 + 3) % vocabulary) as u32))
+            .collect();
+        let shared_tokens = seed_tokens.clone();
+        seed_tokens.extend((0..256).map(|i| TokenId(((i * 11 + 5) % vocabulary) as u32)));
+        let seed_gen = make_gen_with(seed_tokens);
+        service
+            .prefix_cache
+            .borrow_mut()
+            .retain(
+                PrefixPath::of(&seed_gen),
+                512,
+                CachePoint::Terminal,
+                std::rc::Rc::new(seed_resume),
+                MethodCheckpoint::Plain,
+            )
+            .expect("retain prefix");
+        service.domain.settle_state();
+
+        // 2. Open the discrete VRAM pressure reserve band (`bank_hold_ceiling() < budget()`).
+        //    Take committed filler up to `bank_hold_ceiling()` (without crossing it, so
+        //    `CacheKind::Prefix` stays registered), then drop `total` slightly on the
+        //    next device reading (modeling external VRAM / reserve tightening) so
+        //    `allocated` sits cleanly inside `(bank_hold_ceiling(), budget())`.
+        //    When Turn 3 opens, `open_state_at`'s `device().reserve(...)` sees
+        //    `need_reclaim == 0` and `need_reserve > 0` and invokes synchronous
+        //    `CacheKind::Prefix` reclaim while `from_state` is pinned on the stack.
+        let ledger = fixtures::device_ledger(&service.domain);
+        assert!(
+            ledger.estimate().cache_of(CacheKind::Prefix) > 0,
+            "precondition: retained prefix must register CacheKind::Prefix"
+        );
+        let total = 8 * (1u64 << 30);
+        let start = Instant::now();
+        fixtures::read_device_with_pressure_reserve(&service.domain, total, start + Duration::from_millis(100));
+        fixtures::read_device_with_pressure_reserve(&service.domain, total, start + Duration::from_millis(200));
+        let est_before = ledger.estimate();
+        assert!(
+            est_before.bank_hold_ceiling() < est_before.budget(),
+            "precondition: discrete pressure reserve must open bank_hold_ceiling < budget"
+        );
+        let filler_bytes = est_before
+            .bank_hold_ceiling()
+            .saturating_sub(est_before.allocated())
+            .saturating_sub(64 * (1u64 << 20));
+        assert!(filler_bytes > 0, "precondition: filler needed to approach bank_hold_ceiling");
+        let filler = fixtures::take_committed_pageable(&service.domain, filler_bytes);
+        let reserve_band = est_before.budget() - est_before.bank_hold_ceiling();
+        let tighter_total = total.saturating_sub(reserve_band / 2 + 64 * (1u64 << 20));
+        fixtures::read_device_with_pressure_reserve(
+            &service.domain,
+            tighter_total,
+            start + Duration::from_millis(300),
+        );
+
+        let est_ready = ledger.estimate();
+        assert!(
+            est_ready.allocated() > est_ready.bank_hold_ceiling()
+                && est_ready.allocated() < est_ready.budget(),
+            "precondition: allocated ({}) must sit in (bank_hold_ceiling={}, budget={})",
+            est_ready.allocated(),
+            est_ready.bank_hold_ceiling(),
+            est_ready.budget(),
+        );
+        assert!(
+            est_ready.cache_of(CacheKind::Prefix) > 0,
+            "precondition: prefix cache still holds backed slabs before Turn 3 open"
+        );
+
+        // 3. Admit a follow-up request sharing the 256-token prefix whose opening
+        //    reservation (`rows = 3071`, past the 1-launch `request_slot`) needs
+        //    fresh committed room and new state slabs, triggering synchronous
+        //    `CacheKind::Prefix` reclaim inside `open_state_at`.
+        let mut turn_tokens = shared_tokens;
+        turn_tokens.extend((0..2816).map(|i| TokenId(((i * 5 + 1) % vocabulary) as u32)));
+        let turn_gen = make_gen_with(turn_tokens);
+        let (turn_id, _rx) = service
+            .admit(
+                turn_gen,
+                PreparedModelInput::continuation_only(),
+                PrefixRetention::Retain {
+                    cache_points: Vec::new(),
+                    user_branch: None,
+                    partition: None,
+                },
+                1,
+                0,
+                None,
+            )
+            .expect("admit follow-up turn");
+        let request = service.requests.remove(&turn_id).expect("request admitted");
+        let mut record = request.record;
+        let State::Between(generation, Stage::NonResident(_)) = request.state else {
+            panic!("expected NonResident turn");
+        };
+
+        let residency = match service.make_resident(turn_id, &mut record, generation, &mut bindings) {
+            Ok(residency) => residency,
+            Err((_, err)) => panic!("make_resident failed fatally: {err:?}"),
+        };
+        match residency {
+            Residency::Resident(generation, _) => {
+                assert_eq!(
+                    generation.resident_position(),
+                    256,
+                    "follow-up turn must resume from the matched 256-token prefix"
+                );
+                assert_eq!(
+                    service.prefix_cache.borrow().len(),
+                    1,
+                    "matched prefix hit whose Rc is pinned on the stack during open_state_at must not be evicted for 0 bytes freed"
+                );
+            }
+            Residency::Failed(_) => {
+                panic!(
+                    "make_resident failed instead of resuming matched prefix: {:?}",
+                    record.error
+                );
+            }
+            Residency::Waiting(_, wait) => {
+                panic!("make_resident unexpectedly waited: {wait:?}");
+            }
+        }
+
+        let _ = service.domain.release_state(&[turn_id]);
+        drop(filler);
+    }
+
     /// Build a small banked CPU owner for mid-submit capacity-refusal tests.
     #[inline(never)]
     fn mid_submit_capacity_owner() -> (Owner<magnitude_executor::fixtures::TestFamily>, usize) {
@@ -8967,6 +9399,556 @@ let Ok(residency) = service.make_resident(id, &mut record, generation, bindings)
             owner.snapshot(id2).unwrap().resident_position,
             64,
             "reactive ShrinkPrefill must step 160-row parked chunk down to 64 rows"
+        );
+    }
+
+    /// Regression test for #660: when an in-flight shadow memory reading sets
+    /// `admission_waits = true` (disarming the worker timer because
+    /// `ran(in_flight = true)` returned `Reread::Settled`), and the flight
+    /// completes within `STEADY_MEMORY_READ_INTERVAL` so the boundary skips
+    /// re-reading, an incoming Request 3 parked on `admission_waits` MUST
+    /// re-arm a timed `Reread::Stands` wake instead of returning
+    /// `Reread::Unread` into a disarmed worker (which hung Request 3 forever).
+    #[test]
+    fn issue_660_inflight_admission_wait_rearms_reread_on_idle_transition() {
+        let (domain, bindings) = fixtures::fixture(None);
+        let vocabulary = fixtures::tiny_definition().decoder.vocabulary as usize;
+        let mut owner = Owner::new(domain, bindings, limits(), Arc::new(NoWakes)).unwrap();
+
+        // Reproduce the exact post-Request-2 state from #660:
+        // - shadow read during `InFlight` saw FloorShort -> `admission_waits = true`,
+        //   `last_read_at = now`, `last_read_holdings = current`.
+        // - `ran(in_flight = true, false)` cleared `worker_rereading = false`.
+        // - Request 2 finished < 250ms later, leaving `reading = Active`.
+        owner.service.memory.admission_waits = true;
+        owner.service.memory.reading = ReadingState::Active;
+        owner.service.memory.worker_rereading = false;
+        owner.service.memory.last_read_at = Some(std::time::Instant::now());
+        owner.service.memory.last_read_holdings =
+            Some(owner.service.domain.byte_holdings_generation());
+
+        // Request 3 arrives < 250ms later.
+        let (req3, _rx3) = owner
+            .admit(
+                fresh(vocabulary),
+                PreparedModelInput::continuation_only(),
+                PrefixRetention::Transient,
+                4,
+                0,
+            )
+            .unwrap();
+        let (mut owner, ran) = owner.run(0).expect("owner run succeeds");
+        assert!(
+            !ran.in_flight,
+            "Request 3 waits while admission_waits stands"
+        );
+        assert!(
+            matches!(ran.reread, Reread::Stands { .. }),
+            "idle owner with admission_waits=true and disarmed worker MUST arm Reread::Stands, got {:?}",
+            ran.reread
+        );
+        assert!(owner.service.memory.worker_rereading);
+        assert!(owner.service.requests.contains_key(&req3));
+
+        // When the armed reread timer fires, `observe_memory` clears
+        // `admission_waits` and Request 3 immediately makes progress.
+        owner.reread();
+        assert!(!owner.service.memory.worker_rereading);
+        let (owner, ran2) = owner.run(1).expect("owner run after reread succeeds");
+        assert!(
+            !owner.service.memory.admission_waits,
+            "reread must clear admission_waits once shortage is gone"
+        );
+        assert!(
+            ran2.in_flight || !owner.service.requests.contains_key(&req3),
+            "Request 3 must launch or complete after reread clears admission_waits"
+        );
+    }
+
+    /// Sibling deadlock #2 for #660: even when `domain.memory_standing()` reads
+    /// `Settled`, `standing_reread` / `ran(false, false)` MUST NOT return
+    /// `Reread::Settled` while `admission_waits == true` (only a subsequent
+    /// reading clears `admission_waits`).
+    #[test]
+    fn issue_660_settled_standing_while_admission_waits_still_arms_reread() {
+        let (domain, bindings) = fixtures::fixture(None);
+        let mut owner = Owner::new(domain, bindings, limits(), Arc::new(NoWakes)).unwrap();
+        owner.service.memory.admission_waits = true;
+        owner.service.memory.reading = ReadingState::Active;
+        owner.service.memory.worker_rereading = false;
+        owner.service.reread = Reread::Settled;
+
+        let ran = owner.service.ran(false, false).expect("ran succeeds");
+        assert!(
+            matches!(ran.reread, Reread::Stands { .. }),
+            "Reread::Settled must be upgraded to Reread::Stands while admission_waits=true, got {:?}",
+            ran.reread
+        );
+        assert!(owner.service.memory.worker_rereading);
+    }
+
+    /// Sibling deadlock #4 for #660: when `Owner::reread()` consumes a fired
+    /// timer (`worker_rereading = false`, `reading = Owed`) and `observe_memory`
+    /// defers (`Reread::Unread`, e.g. `MemoryReading::Beside`), `ran(false, false)`
+    /// MUST re-arm a short retry (`Reread::Stands`) so `worker.rs` never parks
+    /// permanently in `Rereading::Fired`.
+    #[test]
+    fn issue_660_reread_event_with_deferred_reading_rearms_short_retry() {
+        let (domain, bindings) = fixtures::fixture(None);
+        let mut owner = Owner::new(domain, bindings, limits(), Arc::new(NoWakes)).unwrap();
+        owner.service.memory.worker_rereading = true;
+        owner.reread();
+        assert!(!owner.service.memory.worker_rereading);
+        assert!(owner.service.memory.reading.is_owed());
+
+        // Simulate `MemoryReading::Beside` leaving `self.reread = Reread::Unread`.
+        owner.service.reread = Reread::Unread;
+        let ran = owner.service.ran(false, false).expect("ran succeeds");
+        assert!(
+            matches!(ran.reread, Reread::Stands { ceiling: Some(_), .. }),
+            "owed reading left Unread after reread() must arm short retry, got {:?}",
+            ran.reread
+        );
+        assert!(owner.service.memory.worker_rereading);
+    }
+
+    /// Regression test for #532: `Service::plan_branches` plans chunk-aligned
+    /// periodic interior checkpoints ONLY when retained states are endpoint-only
+    /// (e.g. non-Plain drafter methods or recurrent/sliding-window stores), and
+    /// skips them for pure causal `Plain` models that already fork arbitrarily.
+    #[test]
+    fn issue_532_periodic_checkpoints_planned_only_for_endpoint_only_paths() {
+        let mut definition = fixtures::tiny_definition();
+        definition.decoder.context_limit = 8192;
+        let vocabulary = definition.decoder.vocabulary as usize;
+        let (domain, bindings) = fixtures::fixture_of(
+            definition,
+            fixtures::limits(512, 1, false),
+            None,
+            false,
+            magnitude_executor::platform::DeviceRequest::Automatic,
+        );
+        let svc_limits = ServiceLimits {
+            prefill: PrefillAllowance::Explicit(512),
+            decode_tokens: 16,
+            decode_share: 0.5,
+            locality_seconds: 1.0,
+            conversations: std::num::NonZeroUsize::MIN,
+        };
+        let mut owner = Owner::with_prefix_cache_capacity(
+            domain,
+            bindings,
+            svc_limits,
+            PrefixCacheCapacity {
+                max_entries: 16,
+                workload_state_bytes: u64::MAX,
+            },
+            Arc::new(NoWakes),
+        )
+        .unwrap();
+        assert!(
+            owner.service.domain.supports_unbounded_interior_fork(),
+            "tiny causal KV fixture supports unbounded interior fork"
+        );
+
+        let prompt_len = 5000usize;
+        let prompt: Vec<TokenId> = (0..prompt_len).map(|i| TokenId((i % vocabulary) as u32)).collect();
+        let layout = InputLayout::new(prompt_len, vec![]).unwrap();
+        let coordinates = magnitude_generation::PromptCoordinates::linear(prompt_len).unwrap();
+
+        let plain_path = PrefixPath::new(
+            None,
+            &prompt,
+            &[],
+            &layout,
+            &coordinates,
+            MethodChoice::Plain,
+        );
+        let plain_plan = owner.service.plan_branches(plain_path, prompt_len - 1, &[], None);
+        assert!(
+            plain_plan.branches.is_empty(),
+            "pure causal Plain prompt must not plan periodic interior checkpoints, got {:?}",
+            plain_plan.branches
+        );
+
+        let dflash_path = PrefixPath::new(
+            None,
+            &prompt,
+            &[],
+            &layout,
+            &coordinates,
+            MethodChoice::DFlash { proposals: 4 },
+        );
+        let dflash_plan = owner.service.plan_branches(dflash_path, prompt_len - 1, &[], None);
+        assert_eq!(
+            dflash_plan.branches,
+            BTreeSet::from([2048, 4096]),
+            "endpoint-only DFlash prompt must plan pass-aligned periodic interior checkpoints"
+        );
+    }
+
+    /// Regression test for FIX-2 (#532): periodic interior checkpoints must align
+    /// to the domain's prompt-group pass width (`chunk_rows * prompt_group_places`)
+    /// so streamed MoE passes (`pass=8` -> 4096, `pass=16` -> 8192) are never split,
+    /// while dynamically returning to responsive `2048`-token checkpoints once an
+    /// elastic bank becomes wholly resident (`all_whole_published == true`).
+    #[test]
+    fn issue_532_streamed_moe_pass_alignment_and_adaptive_bank_transition() {
+        let backend = fixtures::bank_backends()
+            .into_iter()
+            .find(|b| format!("{b:?}") == "Cpu")
+            .expect("CPU backend available");
+
+        let make_owner = |chain_capacity: usize, context_limit: u64, banked: bool| {
+            let mut definition = fixtures::tiny_definition();
+            definition.decoder.context_limit = context_limit;
+            let base = fixtures::fixture_of(
+                definition,
+                fixtures::limits(512, chain_capacity, false),
+                None,
+                false,
+                magnitude_executor::platform::DeviceRequest::Backend(backend),
+            );
+            let (domain, bindings) = if banked {
+                fixtures::banked_of(base, backend, 8, 4)
+            } else {
+                base
+            };
+            let svc_limits = ServiceLimits {
+                prefill: PrefillAllowance::Explicit(512),
+                decode_tokens: 16,
+                decode_share: 0.5,
+                locality_seconds: 1.0,
+                conversations: std::num::NonZeroUsize::MIN,
+            };
+            Owner::with_prefix_cache_capacity(
+                domain,
+                bindings,
+                svc_limits,
+                PrefixCacheCapacity {
+                    max_entries: 32,
+                    workload_state_bytes: u64::MAX,
+                },
+                Arc::new(NoWakes),
+            )
+            .unwrap()
+        };
+
+        let vocabulary = fixtures::tiny_definition().decoder.vocabulary as usize;
+        let make_prompt = |len: usize| {
+            let prompt: Vec<TokenId> = (0..len).map(|i| TokenId((i % vocabulary) as u32)).collect();
+            let layout = InputLayout::new(len, vec![]).unwrap();
+            let coordinates = magnitude_generation::PromptCoordinates::linear(len).unwrap();
+            (prompt, layout, coordinates)
+        };
+
+        // 1. Streamed MoE pass=8 (8 * 512 = 4096): 20K prompt checkpoints at exact
+        //    pass boundaries {4096, 8192, 12288, 16384}.
+        let mut owner_p8 = make_owner(8, 32_768, true);
+        assert_eq!(owner_p8.service.domain.prompt_group_places().get(), 8);
+        let (p20k, l20k, c20k) = make_prompt(20_000);
+        let path_20k = PrefixPath::new(
+            None,
+            &p20k,
+            &[],
+            &l20k,
+            &c20k,
+            MethodChoice::DFlash { proposals: 4 },
+        );
+        let plan_20k = owner_p8.service.plan_branches(path_20k, p20k.len() - 1, &[], None);
+        assert_eq!(
+            plan_20k.branches,
+            BTreeSet::from([4096, 8192, 12288, 16384]),
+            "pass=8 streamed MoE must align periodic checkpoints to 4096-token passes"
+        );
+
+        // Once the elastic bank finishes growing whole (`all_whole_published`),
+        // `prompt_group_places` drops to 1 (`RunStage::Resident`) and the SAME
+        // owner immediately switches to responsive 2048-token checkpoints.
+        fixtures::set_bank_all_whole(&owner_p8.service.domain, true);
+        assert_eq!(owner_p8.service.domain.prompt_group_places().get(), 1);
+        let (p5k, l5k, c5k) = make_prompt(5000);
+        let path_5k = PrefixPath::new(
+            None,
+            &p5k,
+            &[],
+            &l5k,
+            &c5k,
+            MethodChoice::DFlash { proposals: 4 },
+        );
+        let plan_whole = owner_p8.service.plan_branches(path_5k, p5k.len() - 1, &[], None);
+        assert_eq!(
+            plan_whole.branches,
+            BTreeSet::from([2048, 4096]),
+            "elastic bank grown whole must return to responsive 2048-token checkpoints"
+        );
+
+        // 2. Streamed MoE pass=16 (16 * 512 = 8192):
+        //    - 6.7K prompt fits in ONE pass -> zero interior checkpoints.
+        //    - 27K prompt checkpoints at exact pass boundaries {8192, 16384, 24576}.
+        let mut owner_p16 = make_owner(16, 32_768, true);
+        assert_eq!(owner_p16.service.domain.prompt_group_places().get(), 16);
+        let (p6k7, l6k7, c6k7) = make_prompt(6700);
+        let path_6k7 = PrefixPath::new(
+            None,
+            &p6k7,
+            &[],
+            &l6k7,
+            &c6k7,
+            MethodChoice::DFlash { proposals: 4 },
+        );
+        let plan_6k7 = owner_p16.service.plan_branches(path_6k7, p6k7.len() - 1, &[], None);
+        assert!(
+            plan_6k7.branches.is_empty(),
+            "6.7K prompt under pass=16 (8192 tok) must not plan interior checkpoints, got {:?}",
+            plan_6k7.branches
+        );
+
+        let (p27k, l27k, c27k) = make_prompt(27_000);
+        let path_27k = PrefixPath::new(
+            None,
+            &p27k,
+            &[],
+            &l27k,
+            &c27k,
+            MethodChoice::DFlash { proposals: 4 },
+        );
+        let plan_27k = owner_p16.service.plan_branches(path_27k, p27k.len() - 1, &[], None);
+        assert_eq!(
+            plan_27k.branches,
+            BTreeSet::from([8192, 16384, 24576]),
+            "27K prompt under pass=16 must align periodic checkpoints to 8192-token passes"
+        );
+    }
+
+    /// End-to-end scheduler regression test for FIX-2 (#532): on an endpoint-only
+    /// (sliding-window) banked model with `pass=8` (8 * 512 = 4096 tok/pass),
+    /// running a 20K-token prompt with periodic checkpoints enabled opens the
+    /// EXACT same number of prompt groups as a no-checkpoint baseline (zero split
+    /// passes), retains checkpoints at `{4096, 8192}`, and lets a Turn-2 edited
+    /// prompt resume at `8192`.
+    #[test]
+    fn issue_532_periodic_checkpoints_never_split_streamed_prompt_groups_and_reuse_turn2() {
+        use magnitude_family_contracts::{HistoryRows, Operator, RowProducer, TokenDomain};
+
+        #[inline(never)]
+        fn make_window_owner() -> Box<Owner<fixtures::TestFamily>> {
+            let backend = fixtures::bank_backends()
+                .into_iter()
+                .find(|b| format!("{b:?}") == "Cpu")
+                .expect("CPU backend available");
+            let mut definition = fixtures::tiny_definition();
+            definition.decoder.context_limit = 24_576;
+            for block in &mut definition.decoder.blocks {
+                for sublayer in &mut block.sublayers {
+                    if let Operator::Attention(attn) = &mut sublayer.op {
+                        for src in &mut attn.history {
+                            if let HistoryRows::Own(RowProducer::Projected(proj)) = &mut src.rows {
+                                proj.domain = TokenDomain::Window { tokens: 256 };
+                            }
+                        }
+                    }
+                }
+            }
+            let base = fixtures::fixture_of(
+                definition,
+                fixtures::limits(512, 8, false),
+                None,
+                false,
+                magnitude_executor::platform::DeviceRequest::Backend(backend),
+            );
+            let (domain, bindings) = fixtures::banked_of(base, backend, 8, 4);
+            let svc_limits = ServiceLimits {
+                prefill: PrefillAllowance::Explicit(512),
+                decode_tokens: 16,
+                decode_share: 0.5,
+                locality_seconds: 1.0,
+                conversations: std::num::NonZeroUsize::MIN,
+            };
+            Box::new(
+                Owner::with_prefix_cache_capacity(
+                    domain,
+                    bindings,
+                    svc_limits,
+                    PrefixCacheCapacity {
+                        max_entries: 16,
+                        workload_state_bytes: u64::MAX,
+                    },
+                    Arc::new(NoWakes),
+                )
+                .unwrap(),
+            )
+        }
+
+        #[inline(never)]
+        fn make_gen(tokens: Vec<TokenId>, vocabulary: usize) -> Generation {
+            let len = tokens.len();
+            let options = Options {
+                max_tokens: 1,
+                output_capacity: 4,
+                context_limit: 24_576,
+                vocabulary,
+                stop_tokens: BTreeSet::new(),
+                suppressed_tokens: BTreeSet::new(),
+                sampling: Sampling::Greedy,
+                shaping: Shaping {
+                    temperature: 0.0,
+                    ..Default::default()
+                },
+                seed: 0,
+                forced_quantum: 0,
+                method: MethodChoice::Plain,
+                end_of_generation: EndOfGeneration::Stop,
+                reasoning_budget: None,
+            };
+            Generation::new(tokens, InputLayout::new(len, vec![]).unwrap(), options, None).unwrap()
+        }
+
+        #[inline(never)]
+        fn step_owner(owner: Box<Owner<fixtures::TestFamily>>, tick: u64) -> Box<Owner<fixtures::TestFamily>> {
+            let (next, _ran) = (*owner).run(tick).expect("owner run succeeds");
+            Box::new(next)
+        }
+
+        #[inline(never)]
+        fn drive_prefill_to(
+            mut owner: Box<Owner<fixtures::TestFamily>>,
+            id: RequestId,
+            target_pos: usize,
+        ) -> Box<Owner<fixtures::TestFamily>> {
+            for tick in 0..10_000u64 {
+                if owner
+                    .snapshot(id)
+                    .is_some_and(|s| s.resident_position >= target_pos)
+                {
+                    break;
+                }
+                owner = step_owner(owner, tick);
+            }
+            assert_eq!(
+                owner.snapshot(id).expect("request live").resident_position,
+                target_pos,
+                "prefill must reach target position {target_pos}"
+            );
+            owner
+        }
+
+        #[inline(never)]
+        fn run_baseline(prompt: &[TokenId], vocabulary: usize, stop_at: usize) -> u64 {
+            let mut baseline = make_window_owner();
+            assert!(!baseline.service.domain.supports_unbounded_interior_fork());
+            assert_eq!(baseline.service.domain.prompt_group_places().get(), 8);
+            let (base_id, _rx_base) = baseline
+                .admit(
+                    make_gen(prompt.to_vec(), vocabulary),
+                    PreparedModelInput::continuation_only(),
+                    PrefixRetention::Transient,
+                    4,
+                    0,
+                )
+                .unwrap();
+            let baseline = drive_prefill_to(baseline, base_id, stop_at);
+            baseline.service.domain.served_prompt_groups()
+        }
+
+        let vocabulary = fixtures::tiny_definition().decoder.vocabulary as usize;
+        // 20,000 tokens at pass=8 (4096 tok/pass): driving prefill to 12,288
+        // completes 3 full 4096-token passes (`0..4096`, `4096..8192`,
+        // `8192..12288`) and opens the 4th (`12288..16384`) without reaching the
+        // prompt's final sampling row.
+        let prompt_len = 20_000usize;
+        let stop_at = 12_288usize;
+        let prompt1: Vec<TokenId> = (0..prompt_len)
+            .map(|i| TokenId(((i * 7 + 3) % vocabulary) as u32))
+            .collect();
+
+        let baseline_groups = run_baseline(&prompt1, vocabulary, stop_at);
+        assert!(
+            baseline_groups >= 3,
+            "12,288 reconciled tokens at pass=8 (4096 tok) must open at least 3 prompt groups, got {baseline_groups}"
+        );
+
+        // Retained with pass-aligned periodic checkpoints: must open the EXACT
+        // same number of prompt groups as the no-checkpoint baseline.
+        let mut retained = make_window_owner();
+        let (id1, _rx1) = retained
+            .admit(
+                make_gen(prompt1.clone(), vocabulary),
+                PreparedModelInput::continuation_only(),
+                PrefixRetention::Retain {
+                    cache_points: Vec::new(),
+                    user_branch: None,
+                    partition: None,
+                },
+                4,
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            retained.service.requests[&id1]
+                .record
+                .prefix
+                .as_ref()
+                .unwrap()
+                .branches,
+            BTreeSet::from([4096, 8192, 12_288, 16_384]),
+            "20,000-token prompt at pass=8 must plan periodic checkpoints at 4096, 8192, 12288, 16384"
+        );
+        let mut retained = drive_prefill_to(retained, id1, stop_at);
+        let retained_groups = retained.service.domain.served_prompt_groups();
+        assert_eq!(
+            retained_groups, baseline_groups,
+            "pass-aligned periodic checkpoints must not split streamed prompt groups (baseline={baseline_groups}, retained={retained_groups})"
+        );
+        retained.stop(id1);
+        retained = step_owner(retained, 10_001);
+        retained = step_owner(retained, 10_002);
+
+        // Verify pass-boundary checkpoints {4096, 8192} were retained and a
+        // Turn-2 prompt sharing the first 9,000 tokens resumes directly at 8192.
+        let mut prompt2 = prompt1;
+        for tok in &mut prompt2[9000..] {
+            *tok = TokenId((tok.0 + 1) % vocabulary as u32);
+        }
+        let gen2 = make_gen(prompt2, vocabulary);
+        assert!(
+            retained
+                .service
+                .prefix_cache
+                .borrow()
+                .holds(PrefixPath::of(&gen2), 4096),
+            "pass-boundary checkpoint at 4096 must be cached"
+        );
+        assert!(
+            retained
+                .service
+                .prefix_cache
+                .borrow()
+                .holds(PrefixPath::of(&gen2), 8192),
+            "pass-boundary checkpoint at 8192 must be cached"
+        );
+        let (id2, _rx2) = retained
+            .admit(
+                gen2,
+                PreparedModelInput::continuation_only(),
+                PrefixRetention::Retain {
+                    cache_points: Vec::new(),
+                    user_branch: None,
+                    partition: None,
+                },
+                4,
+                10_003,
+            )
+            .unwrap();
+        let retained = step_owner(retained, 10_004);
+        let snap2 = retained.snapshot(id2).expect("Turn 2 live");
+        assert!(
+            snap2.resident_position >= 8192,
+            "Turn-2 edit past 8192 must resume from the pass-aligned periodic checkpoint at 8192"
+        );
+        assert_eq!(
+            snap2.cached_tokens, 8192,
+            "Turn-2 edit past 8192 must report exactly 8192 cached tokens"
         );
     }
 }

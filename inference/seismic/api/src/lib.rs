@@ -350,6 +350,7 @@ pub use seismic_runtime::native::tune::{
     Violation, Work, Workers, WorkloadRotation, WrittenRows, BF16_ROUNDING_RMS,
     COMPARISON_VERSION, GOVERNING_STEP, MARGIN_BITS,
 };
+pub use seismic_runtime::api::formation_worker_count;
 pub use seismic_runtime::native::{
     Footprint, GraphReplays, NativeAdmission, NativeArtifactIdentity, NativeQueue, Observed, Quote,
 };
@@ -891,6 +892,11 @@ impl Device {
     /// device forms in turn on the thread that asks.
     pub fn staff(&self, workers: Option<Arc<Workers>>) {
         self.inner.staff(workers)
+    }
+    /// Create a formation worker pool sized for this device's backend and live
+    /// OS-managed host RAM supply ([`formation_worker_count`]).
+    pub fn formation_workers(&self) -> Arc<Workers> {
+        self.inner.formation_workers()
     }
     /// Drop cached program-store lookup entries held by this device's program
     /// formers once load-time kernel formation has completed.
@@ -5302,6 +5308,14 @@ impl NativeGraphFamilyActive<'_> {
     pub fn write_input(&mut self, port: &NativePort, bytes: &[u8]) -> Result<(), TensorError> {
         self.inner.write_input(port.inner, bytes)
     }
+    pub fn write_input_with(
+        &mut self,
+        port: &NativePort,
+        byte_len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(), TensorError> {
+        self.inner.write_input_with(port.inner, byte_len, fill)
+    }
     pub fn attach(
         &mut self,
         bindings: NativeGraphBindings,
@@ -5383,6 +5397,14 @@ pub struct NativeGraphSlot {
 impl NativeGraphSlot {
     pub fn write_input(&mut self, port: &NativePort, bytes: &[u8]) -> Result<(), TensorError> {
         self.inner.write_input(port.inner, bytes)
+    }
+    pub fn write_input_with(
+        &mut self,
+        port: &NativePort,
+        byte_len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(), TensorError> {
+        self.inner.write_input_with(port.inner, byte_len, fill)
     }
     pub fn attach(
         &mut self,
