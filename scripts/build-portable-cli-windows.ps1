@@ -7,14 +7,15 @@
   - keeps inference/target/release-<host>/ (Cargo incremental)
   - builds only cli-only + icn-base archives (--portable-only)
   - caches node.lib under inference/target/node-lib/
-  Stages MAGNITUDE_HOME under release/portable-windows (or -PortableRoot).
+  Stages upgrade files under release/portable-windows (or -PortableRoot).
+  Refuses a staging tree that contains .magnitude\config.backup.json.
   For a clean publishable zip, use scripts/build-release-portable-windows.ps1.
 
 .EXAMPLE
   pwsh -File scripts/build-portable-cli-windows.ps1
 
 .EXAMPLE
-  pwsh -File scripts/build-portable-cli-windows.ps1 -PortableRoot D:\MagnitudeRuntime
+  pwsh -File scripts/build-portable-cli-windows.ps1 -PortableRoot D:\BuildScratch\MagnitudeStage
 #>
 param(
   [ValidateSet('windows-x64-msvc', 'windows-arm64-msvc')][string]$HostId = 'windows-x64-msvc',
@@ -36,6 +37,7 @@ if (-not $PortableRoot) {
   $PortableRoot = Join-Path $repoRoot 'release\portable-windows'
 }
 $PortableRoot = [IO.Path]::GetFullPath($PortableRoot)
+Assert-PortableStagingRoot -PortableRoot $PortableRoot
 $output = Join-Path $repoRoot ("release\" + $HostId)
 $catalog = Join-Path $repoRoot 'inference\target\catalog-inputs'
 

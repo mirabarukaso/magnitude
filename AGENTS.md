@@ -8,12 +8,23 @@ Chat sessions (event log, message tree / active path, edit·retry siblings, fork
 specified in [`packages/acn/docs/chat-sessions.md`](packages/acn/docs/chat-sessions.md). Read that
 before changing chat protocol or folds; on rebase conflicts prefer it over linear-transcript code.
 
-On the `portable` branch: **never download** product remotes (Hub / catalog-tool / hosted installers)
-during compile or serve; never write `%USERPROFILE%\.magnitude`. Reuse/copy planner bundles; after
-build, print hints only. Optional Hub refresh is a separate manual tool:
-`scripts/refresh-portable-planner-bundle.ps1 -AllowHub` — see
-[`docs/portable-planner-bundle.md`](docs/portable-planner-bundle.md). Also
-[`docs/portable.md`](docs/portable.md) (RED LINE) and [`docs/portable-merge.md`](docs/portable-merge.md).
+## Portable safeguards
+
+These rules apply to `portable` and its temporary upgrade branches.
+
+- **No product downloads** during build, packaging or serve, including first run. Reuse or copy
+  [local planner inputs](docs/portable-planner-bundle.md). A stale bundle warrants a hint only;
+  a missing build input must stop packaging. Never run the manual Hub refresh as part of an upgrade.
+- Do not read or write `%USERPROFILE%\.magnitude`, `~/.magnitude` or `%LOCALAPPDATA%\Magnitude`.
+  `release/portable-windows/` is reusable [upgrade output](docs/portable.md#build-and-clean);
+  the working installation lives elsewhere. A seed `config.json` is expected. If the selected
+  staging root contains `.magnitude/config.backup.json`, stop and use another output directory.
+  Never remove the backup to make a build proceed or clean a live installation.
+- Follow the [upgrade playbook](docs/portable-merge.md) before and after replaying commits.
+  Use the [module map](docs/portable-modules/README.md) for code paths, decisions and focused checks.
+  Preserve the portable gates and chat tree even when Git merges cleanly. Report actual conflicts
+  separately from automatic merges. Stop for a decision if product behavior is ambiguous.
+- A local rebase does not authorize a push, tag, release or replacement of a running installation.
 
 ## Engineering principles
 

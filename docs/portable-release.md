@@ -2,7 +2,7 @@
 
 How to publish this **unofficial** Windows portable build from a GitHub fork: push `portable`, set it as the default branch, create a Release, then attach the zip you built locally.
 
-Product gates and layout: [portable.md](./portable.md) · Upstream merge strip: [portable-merge.md](./portable-merge.md) · Comparison with official `main`: [README](../README.md).
+Product gates and layout: [portable.md](./portable.md) · Upstream upgrade checks: [portable-merge.md](./portable-merge.md) · Comparison with official `main`: [README](../README.md).
 
 ## What this is (and is not)
 
@@ -18,7 +18,7 @@ Upstream source: [magnitudedev/magnitude](https://github.com/magnitudedev/magnit
 ## End-user install (from a GitHub Release)
 
 1. Download **only** the portable zip from **this fork’s** Releases (name like `magnitude-portable-windows-<version>-windows-x64-msvc.zip`). Do not use official Desktop/NSIS assets for this workflow.
-2. Extract into an empty folder (or over an existing portable tree to upgrade).
+2. Extract into an empty folder. To upgrade, stop the service and back up `.magnitude` before extracting over the existing portable tree. [Config recovery](./portable.md#config-overwrite-safety) is not a backup of chats or models.
 3. Run `run-portable.cmd`.
 4. Add a local GGUF folder under **Models → Model locations** (or set `MAGNITUDE_MODELS_DIR`).
 5. Use **Measure** then **Load**; Context / Drafter stay local-only.
@@ -30,32 +30,34 @@ Optional: verify the zip SHA-256 published in the Release notes before extract.
 ## Maintainer: fork, push, default branch
 
 1. On GitHub, **Fork** [magnitudedev/magnitude](https://github.com/magnitudedev/magnitude).
-2. Locally, add the fork remote (name it whatever you prefer, e.g. `fork`):
+2. Check `git remote -v`. The [upgrade playbook](./portable-merge.md) uses `origin` for the official repository and `fork` for your fork. Add the fork remote only if missing:
 
    ```powershell
    git remote add fork https://github.com/<your-user>/magnitude.git
    git fetch fork
    ```
 
-3. Ensure `portable` is at the commit you intend to ship, then push:
+3. For a **new branch or fast-forward only**, verify the exact `portable` commit and push it when publication is authorized:
 
    ```powershell
    git push -u fork portable
    ```
 
-4. Keep an `upstream` remote pointing at the official repo so later merges follow [portable-merge.md](./portable-merge.md):
+4. In the fork: **Settings → General → Default branch** → set **`portable`**.
 
-   ```powershell
-   git remote add upstream https://github.com/magnitudedev/magnitude.git
-   ```
+5. Optional: disable Issues on the fork (or leave a short Issues template that redirects). Bug reports for Magnitude itself belong at the **official** tracker — see [README](../README.md#support--issues).
 
-5. In the fork: **Settings → General → Default branch** → set **`portable`**.
+### Publishing after a rebase
 
-6. Optional: disable Issues on the fork (or leave a short Issues template that redirects). Bug reports for Magnitude itself belong at the **official** tracker — see [README](../README.md#support--issues).
+A successful local rebase can leave `portable` and `fork/portable` diverged. Do not run `git pull` to silence that status: it can reintroduce the old history.
+
+1. Run `git fetch fork portable` and inspect `git log --left-right --oneline fork/portable...portable`. Compare the current fork tip with the saved pre-rebase tip. Stop if it contains work that has not been accounted for.
+2. Prefer a new review branch if the published history must remain intact. Replacing `fork/portable` requires explicit approval and a backup of the old tip.
+3. For an approved replacement, use `--force-with-lease=refs/heads/portable:<reviewed-fork-sha>` with the exact reviewed remote SHA, never plain `--force`. If the lease fails, stop and review the new remote commits. Verify the published SHA before tagging.
 
 ## Maintainer: GitHub Release (zip uploaded manually)
 
-Build on the machine that compiled the artifact (this branch has no GitHub Actions release pipeline):
+Build from a clean, reviewed commit with an existing [local planner bundle](./portable-planner-bundle.md#local-build-input). Both builds use [release/portable-windows/](./portable.md#build-and-clean) for upgrade output, separate from the installed copy. The release script recreates this tree but refuses a target containing `.magnitude/config.backup.json`.
 
 ```powershell
 pwsh -NoProfile -File scripts/build-release-portable-windows.ps1
@@ -100,11 +102,13 @@ Paste the hash into the Release notes.
 
 ### Smoke before publish
 
+For changes to packaging or the launcher, review the [build and distribution boundaries](./portable-modules/build.md). For an overwrite upgrade, check [config recovery](./portable-modules/state.md#overwrite-recovery--preserve) against the staged seed.
+
 - `run-portable.cmd` starts; UI opens (Models / Settings / API / Chat).
 - Add a local model folder; row lists without Hub/Explore.
 - **Measure** → **Load**; Context dialog loads; Drafter lists built-in / on-disk only (no Hugging Face paste copy).
 - Optional: with standing prices cleared, click **Load** and confirm auto-Measure + retry (console note about `prices pending`).
-- One chat: send a turn; context gauge opens; Edit / Retry sibling pager and Fork work.
+- Start a new chat with a chat-capable model loaded. Confirm it is selected, send a turn, open the context gauge and check Edit / Retry siblings and Fork. Verify that changing chat width in the composer also updates Settings.
 - Overwrite-upgrade path: with a customized `.magnitude/config.json` and a prior `config.backup.json`, replace `config.json` with the portable seed and restart — config should restore from backup.
 - Confirm no unexpected outbound (no HF Hub; OTLP only if you pointed a loopback collector).
 
@@ -112,15 +116,11 @@ Paste the hash into the Release notes.
 
 - Trees that contain user `cache/`, `logs/`, `state/`, or model weights under `.magnitude`
 - Official installer artifacts, host tarballs left under `release/<host>/`
-- Builds that failed the [portable-merge.md](./portable-merge.md) strip after merging `main`
+- Builds that failed the [upstream upgrade checks](./portable-merge.md) or the release smoke checks
 
 ## Versioning
 
 - Prefer tags prefixed with `portable-` (or `portable-windows-x64-`) so they are not confused with upstream release tags.
 - The `<version>` inside the zip filename comes from the staged CLI version string; keep the git tag aligned with that build when possible.
 
-## After each upstream merge
-
-1. Strip per [portable-merge.md](./portable-merge.md).
-2. Rebuild the release zip.
-3. New tag + Release; do not overwrite an old tag’s binary without a clear note.
+An upstream upgrade alone is not a release. When publishing a new build, create a fresh zip, checksum and tag. Do not silently replace an existing release asset.
