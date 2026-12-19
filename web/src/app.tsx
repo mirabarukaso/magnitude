@@ -9,6 +9,7 @@ import { pageLayout } from "./components/page-layout"
 import { ServingUsage } from "./components/serving-usage"
 import { setAppearancePreference, useAppearancePreference } from "./stores/appearance-store"
 import { ChatFontSizeControl } from "./components/chat/font-size"
+import { ChatMaxWidthControl } from "./components/chat/max-width"
 import { Button } from "./components/ui/button"
 import { Switch } from "./components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
@@ -271,6 +272,13 @@ function Connections({ serviceReady: _serviceReady, selectedModel: _selectedMode
 const firstFailure = (results: ReadonlyArray<Result.Result<unknown, unknown>>) => results.find((result): result is Result.Failure<unknown, unknown> => Result.isFailure(result) && !result.waiting)
 function ChatFontSizeRow() {
   return <SettingsRow label="Chat font size" hint="Message text size in chat transcripts." control={<ChatFontSizeControl />} />
+}
+function ChatMaxWidthRow() {
+  return <SettingsRow
+    label="Chat content width"
+    hint="Max width of the chat column in pixels. Enter -1 to use the full browser width."
+    control={<ChatMaxWidthControl />}
+  />
 }
 function ThemeRow() {
   const appearance = useAppearancePreference()
@@ -710,7 +718,7 @@ function SettingsModal({ observation, initial, onClose }: { observation: Service
             description="Try again, or switch to another Settings section."
             actionLabel="Try again"
           >
-            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><ChatFontSizeRow /><LaunchAtLoginRow /><AutomaticUpdatesRow />{!PORTABLE_STRIP_EXPLORE && <HuggingFaceRow />}<ModelIdleTimeoutRow /></SettingsGroup></>}
+            {tab === "general" && <><ThisMachine /><div className="mt-4" /><SettingsStatus observation={observation} /><SettingsGroup><ThemeRow /><ChatFontSizeRow /><ChatMaxWidthRow /><LaunchAtLoginRow /><AutomaticUpdatesRow />{!PORTABLE_STRIP_EXPLORE && <HuggingFaceRow />}<ModelIdleTimeoutRow /></SettingsGroup></>}
             {tab === "chat" && <ChatModelSettings initialModel={shortcut ?? undefined} onOpenModels={() => { onClose(); navigate("models") }} />}
             {tab === "storage" && <SettingsGroup><ModelStorageRow /><ModelLocationsRow onManage={() => setLocations(true)} /></SettingsGroup>}
             {tab === "network" && <SettingsGroup><NetworkAccessRows /></SettingsGroup>}
@@ -831,7 +839,7 @@ export function AppShell({ page, navigate, platform, serviceState, footer, child
     {narrow ? <NarrowBar open={open} onOpen={() => setOpen(true)} /> : <DockedSidebar page={page} navigate={navigate} platform={platform} serviceState={serviceState} />}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={narrow && open}>
       <main key={page} className="min-h-0 flex-1 overflow-y-auto">
-        <div data-page-content className={page === "chat" ? `mx-auto flex h-full w-full max-w-[min(100%,72rem)] flex-col px-4 pb-0 pt-5 md:px-10 ${platform === "win32" ? "md:pt-14" : "md:pt-9"}` : narrow ? "mx-auto w-full max-w-6xl px-4 pb-8 pt-5" : `mx-auto w-[calc(100vw-224px)] max-w-[min(100%,72rem)] px-10 pb-9 ${platform === "win32" ? "pt-14" : "pt-9"}`}>
+        <div data-page-content className={page === "chat" ? `mx-auto flex h-full w-full max-w-[min(100%,var(--chat-content-max-width,760px))] flex-col px-4 pb-0 pt-5 md:px-10 ${platform === "win32" ? "md:pt-14" : "md:pt-9"}` : narrow ? "mx-auto w-full max-w-6xl px-4 pb-8 pt-5" : `mx-auto w-[calc(100vw-224px)] max-w-[min(100%,72rem)] px-10 pb-9 ${platform === "win32" ? "pt-14" : "pt-9"}`}>
           {children}
         </div>
       </main>

@@ -80,7 +80,9 @@ Composer and transcript chrome live under `web/src/components/chat/` and do not 
 | Branch pager / Edit / Retry / Fork | Same-chat siblings and fork-to-new-chat; see commands above |
 | Thinking level | One control: composer **chat settings** (system prompt / defaults). Not on the model picker or as a separate quick control. Chat request `reasoning_effort` overrides Models “Enable thinking by default” Off |
 | Model picker | Shows display name plus GGUF / primary **file name** under the row (truncated; full name on hover) so same-named models stay distinguishable |
+| New chat model | Defaults to the model currently loaded on this machine; overflow “New chat” carryover keeps the chat’s model |
 | Context gauge | Ring beside the composer: used / remaining of the served context window. Click opens live turn stats and conversation totals (prompt / cached / output, prefill & decode speeds) |
 | Markdown | chat-prose + KaTeX (remark-math) + Mermaid blocks |
 | Font size | Composer chat-settings popover (S–XXL) and Settings → General; CSS variables on the transcript |
+| Content width | Composer chat-settings + Settings → General: max width in px (`--chat-content-max-width`); `-1` = full available width |
 | Model-row Est. tok/s | Not protocol: ACN overlays observed decode from finished generations onto Fits performance (`packages/acn/src/observed-decode-speed.ts`), including after Measure left `Estimated` — see [portable.md](../../../docs/portable.md#models) |

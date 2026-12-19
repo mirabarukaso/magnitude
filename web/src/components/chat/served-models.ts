@@ -5,7 +5,6 @@ import {
   activeLocalModel,
   formatLocalModelDisplayName,
   localModelContextLimit,
-  localModelProviderModelId,
   localModelServingProfile,
   readyToChat,
   useAgentClient,
@@ -95,7 +94,24 @@ export function useChatModels() {
     const limit = found ? Option.getOrUndefined(localModelContextLimit(found))?.contextLength : undefined
     return limit !== undefined && limit > contextFor(model) ? limit : undefined
   }
-  const active = Result.isSuccess(local) ? Option.flatMap(activeLocalModel(local.value), ({ model }) => localModelProviderModelId(model)) : Option.none<string>()
-  const preferred = Option.getOrUndefined(Option.filter(active, (id) => models.some((model) => model.id === id))) ?? models[0]?.id
+  const loadedId = Result.isSuccess(local)
+    ? Option.map(activeLocalModel(local.value), ({ model }) => String(model.modelId))
+    : Option.none<string>()
+  const preferred = preferredChatModelId(models, Option.getOrUndefined(loadedId), resolveModelId)
   return { result, local, models, preferred, resolveModelId, localFor, nameOf, contextFor, contextLimitFor }
+}
+
+/** New-chat default: the model currently loaded here, else the first servable model. */
+export const preferredChatModelId = (
+  models: readonly { readonly id: string }[],
+  loadedId: string | undefined,
+  resolveModelId: (id: string) => string = (id) => id,
+): string | undefined => {
+  if (loadedId !== undefined) {
+    const canonical = resolveModelId(loadedId)
+    const match = models.find((model) =>
+      model.id === loadedId || model.id === canonical || resolveModelId(model.id) === canonical)
+    if (match !== undefined) return match.id
+  }
+  return models[0]?.id
 }
