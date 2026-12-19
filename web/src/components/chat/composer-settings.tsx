@@ -4,6 +4,7 @@ import type { InferenceModel, SavedChatModelDefaults } from "@magnitudedev/sdk"
 import type { ChatRequestSettings } from "@magnitudedev/client-common"
 import { SlidersHorizontalIcon } from "@phosphor-icons/react"
 import { ChatFontSizeControl } from "./font-size"
+import { ChatMaxWidthControl } from "./max-width"
 import { ChatModelDefaultsEditor } from "./model-settings"
 
 /** Model chat settings beside the composer; saves like Settings → Chat. */
@@ -38,12 +39,21 @@ export function ComposerChatSettings({
         <Popover.Positioner side="top" align="end" sideOffset={6} className="isolate z-50">
           <Popover.Popup className="chat-popover chat-composer-settings-popover w-[min(25rem,calc(100vw-2rem))]">
             <div className="chat-composer-settings-scroll">
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-3 py-2.5 dark:border-slate-750">
-                <div className="min-w-0">
-                  <p className="text-[13px] font-medium">Chat font size</p>
-                  <p className="mt-0.5 text-xs text-slate-500">Message text in this transcript.</p>
+              <div className="space-y-2.5 border-b border-slate-200 px-3 py-2.5 dark:border-slate-750">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium">Chat font size</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Message text in this transcript.</p>
+                  </div>
+                  <ChatFontSizeControl />
                 </div>
-                <ChatFontSizeControl />
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium">Chat content width</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Pixels; -1 uses the full browser width.</p>
+                  </div>
+                  <ChatMaxWidthControl />
+                </div>
               </div>
               <ChatModelDefaultsEditor
                 key={model.id}
