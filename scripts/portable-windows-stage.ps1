@@ -13,9 +13,12 @@ function Stage-PortableWindowsLayout {
     [Parameter(Mandatory = $true)][ValidateSet('windows-x64-msvc', 'windows-arm64-msvc')][string]$HostId,
     [Parameter(Mandatory = $true)][string]$HostOutput,
     [Parameter(Mandatory = $true)][string]$PortableRoot,
-    [string]$ModelsDirectory = ''
+    [string]$ModelsDirectory = '',
+    [switch]$Fresh
   )
 
+  # A runtime may have created a backup while the host build was running.
+  Assert-PortableStagingRoot -PortableRoot $PortableRoot
   $archive = Join-Path $HostOutput ("magnitude-cli-only-" + $HostId + '.tar.gz')
   if (-not (Test-Path -LiteralPath $archive)) {
     throw "CLI-only archive missing: $archive"
@@ -24,6 +27,11 @@ function Stage-PortableWindowsLayout {
   $versionJson = Get-Content -Raw (Join-Path $RepoRoot 'packages\launcher\package.json') | ConvertFrom-Json
   $version = [string]$versionJson.version
   if (-not $version) { throw 'packages/launcher/package.json has no version' }
+
+  # A release zip must not inherit files from a previous incremental stage.
+  if ($Fresh -and (Test-Path -LiteralPath $PortableRoot)) {
+    Remove-Item -LiteralPath $PortableRoot -Recurse -Force
+  }
 
   $cliVersionDir = Join-Path $PortableRoot ("cli\" + $version)
   Write-Host "==> Staging portable layout at $PortableRoot"
@@ -196,6 +204,17 @@ Use a repo-local scratch under inference/target/ or the chosen PortableRoot (MAG
   }
 }
 
+function Assert-PortableStagingRoot {
+  param([Parameter(Mandatory = $true)][string]$PortableRoot)
+
+  # A seed config.json is normal build output. A backup belongs to a configured installation.
+  $backup = Join-Path $PortableRoot '.magnitude\config.backup.json'
+  Assert-PortableBuildPath -Path $backup -Label 'Portable staging config backup'
+  if (Test-Path -LiteralPath $backup -ErrorAction Stop) {
+    throw "Refusing to overwrite a configured portable installation: $backup exists. Choose a separate -PortableRoot and copy the finished build over the stopped installation."
+  }
+}
+
 function Resolve-PortableCatalogInputs {
   <#
   .SYNOPSIS
@@ -256,6 +275,7 @@ function New-PortableWindowsZip {
     [Parameter(Mandatory = $true)][string]$ZipPath
   )
 
+  Assert-PortableStagingRoot -PortableRoot $PortableRoot
   $PortableRoot = [IO.Path]::GetFullPath($PortableRoot).TrimEnd('\', '/')
   $ZipPath = [IO.Path]::GetFullPath($ZipPath)
   if (-not (Test-Path -LiteralPath $PortableRoot)) {

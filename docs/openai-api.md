@@ -29,6 +29,8 @@ http://127.0.0.1:<port>/inference/v1
 
 Optional (Settings): Anthropic-compatible `/inference/anthropic` — local ICN only on this branch; not covered here.
 
+For maintainers: see the [route and telemetry boundaries](./portable-modules/runtime.md#api-and-telemetry--override) before merging upstream gateway changes.
+
 Portable does **not** register cloud Codex / Hermes / Claude Code proxies. Use `/inference/v1` (and optional local Anthropic) against models on this machine.
 
 ---
@@ -231,11 +233,11 @@ Invoke-RestMethod http://127.0.0.1:10100/inference/v1/chat/completions `
 }
 ```
 
-Optional message fields when applicable:
+Optional response fields:
 
-- `message.reasoning_content` — thinking / reasoning models  
-- `message.tool_calls` — `[{ "id", "type": "function", "function": { "name", "arguments" } }]`  
-- `timings.draft_n` / `draft_n_accepted` — speculative decoding when used  
+- `message.reasoning_content` — thinking / reasoning models
+- `message.tool_calls` — `[{ "id", "type": "function", "function": { "name", "arguments" } }]`
+- `timings.draft_n` / `timings.draft_n_accepted` — speculative decoding when used
 
 ### Example request (streaming)
 
@@ -274,7 +276,7 @@ data: [DONE]
 2. Use **`GET /models`** ids as `model` in chat completions (or `/responses`).
 3. If a client only reads context from `/props`, call **`GET /props`** (or `/inference/props`).
 4. First Load after a cold start can take longer (hardware measurement + kernel compile); subsequent requests reuse the loaded model.
-5. Assessed **DoesNotFit** / **Unsupported** models are **omitted** from `/models` (even if the UI still allows Load for DoesNotFit). Unassessed Ready models appear provisionally; after Measure, only Fits stays listed with served `context_length`.
+5. Assessed **DoesNotFit** / **Unsupported** models are **omitted** from `/models`. The UI's **Force load** option for DoesNotFit does not change that listing rule. Unassessed Ready models appear provisionally; after Measure, only Fits stays listed with served `context_length`.
 6. Observed decode speed and Drafter / MTP choices are UI / load-config concerns — they are not separate `/models` fields. Speculative decoding may show up in chat `timings.draft_n` / `draft_n_accepted` when used.
 
 ---

@@ -9,7 +9,7 @@ Comparison with `main`: see the root [README](../README.md). Publishing a fork G
 | Included | Not included |
 |----------|--------------|
 | `magnitude-launcher` / `magnitude serve` | Electron Desktop / NSIS / LocalAppData install |
-| Browser UI: Models, Settings, API | Explore catalog, Popular on Hugging Face, HF login |
+| Browser UI: Models, Chat, Settings, API | Explore catalog, Popular on Hugging Face, HF login |
 | Local GGUF models from configured directories | Hub search / pull / OAuth |
 | OpenAI-compatible `/inference/v1` | Hosted auto-update checks against magnitude.dev |
 | Local engine via Installation (`MAGNITUDE_ICN_PATH`) | Fetching ICN binaries from GitHub Releases |
@@ -28,7 +28,7 @@ The service binary (`magnitude-service`) embeds the web UI at compile time. CLI 
 | Network product downloads | Hub resolve / catalog-tool `build-bundle` / install.ps1 hosted fetch during build or first run |
 | Silent “upgrade” side effects | Engine/runtime rewrite outside the chosen `PortableRoot` |
 
-**Allowed:** local reuse/copy of an existing `model-planner-inputs.bundle`; stage into the chosen `PortableRoot`; local GGUF under configured folders. Host build **skips** inference smoke under `--portable-only`. Runtime under `MAGNITUDE_HOME` **tolerates** an incomplete curated planner bundle.
+**Allowed:** local reuse/copy of an existing `model-planner-inputs.bundle`; stage into the chosen `PortableRoot`; local GGUF under configured folders. Host build **skips** inference smoke under `--portable-only`. After an overwrite upgrade, the engine [skips stale curated revisions in memory](./portable-planner-bundle.md#do-you-need-a-refresh) before scanning local models. No pre-launch refresh is required.
 
 **When an external update is truly needed:** after a successful build, scripts print **hints only**. Use the standalone tool (requires `-AllowHub`) — never from serve/build:
 
@@ -40,6 +40,14 @@ Do **not** run `install.ps1` / `install.sh` on this fork. Every **merge/rebase**
 
 Prerequisites: Visual Studio 2022 (C++), Rust (repo `rust-toolchain.toml`), Node, Bun 1.4.x, PowerShell 7, CMake/Ninja. **NSIS / Electron are not required.**
 
+**Build in `release/`, run elsewhere.** Both builds reuse `release/portable-windows/` as upgrade output by default. To upgrade, stop the service, back up your data, then copy the contents of the incremental output or extract the release zip over the installation. Merge folders and replace matching files; do not mirror or delete files absent from the build.
+
+**Staging check:** both builds allow an existing seed `.magnitude/config.json`. If `.magnitude/config.backup.json` exists under the default or explicit `-PortableRoot`, they stop before compiling or replacing files. Choose another output directory; do not delete the backup. This check does not scan other installations or detect running processes. A fresh installation may not have a backup yet.
+
+The incremental build replaces the engine and seed config and removes runtime state, including chat and usage databases. The release build deletes the staging tree before recreating it; `-KeepPortableRoot` only preserves the **new** tree after packaging. The separate clean script removes build outputs unconditionally.
+
+Both builds require a [local planner bundle](./portable-planner-bundle.md#local-build-input). Missing curated entries are acceptable; a missing bundle file stops the build.
+
 Two scripts:
 
 | Script | Purpose |
@@ -48,11 +56,11 @@ Two scripts:
 | `scripts/build-release-portable-windows.ps1` | **Publish** — clean release inference build, stages once, ships only a portable zip |
 
 ```powershell
-# Local iteration (highest-ROI compile; stages a runnable tree)
+# Stage the files to copy over a separate installation
 pwsh -NoProfile -File scripts/build-portable-cli-windows.ps1
 
 pwsh -NoProfile -File scripts/build-portable-cli-windows.ps1 `
-  -PortableRoot D:\MagnitudeRuntime `
+  -PortableRoot D:\BuildScratch\MagnitudeStage `
   -ModelsDirectory E:\Models\Magnitude
 
 # Release zip only (extract-and-run; can overwrite an old MAGNITUDE_HOME)
@@ -64,7 +72,7 @@ pwsh -NoProfile -File scripts/build-release-portable-windows.ps1 `
 
 | Output | Meaning |
 |--------|---------|
-| `release/portable-windows/` (or `-PortableRoot`) | Incremental script deliverable — ready-to-run tree |
+| `release/portable-windows/` (or `-PortableRoot`) | Incremental upgrade tree — copy `cli/`, `.magnitude/` and `run-portable.cmd` together |
 | `release/dist/magnitude-portable-windows-<version>-<host>.zip` | Release deliverable — zip root is `cli/`, `.magnitude/`, `run-portable.cmd` (no `./` entry; Explorer-safe). Prefer `.zip` over `.7z` for native Extract All. |
 
 Host tarballs under `release/<host>/` are build intermediates and are **deleted after staging**. The release script also removes the staged tree unless `-KeepPortableRoot` is set. Do not publish Desktop/NSIS packages.
@@ -73,10 +81,10 @@ Host tarballs under `release/<host>/` are build intermediates and are **deleted 
 # Wipe release/ outputs (including default portable-windows staging)
 pwsh -NoProfile -File scripts/clean-portable-windows.ps1
 
-# Also wipe an external PortableRoot
-pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -PortableRoot D:\MagnitudeRuntime
+# Also delete an external staging directory
+pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -PortableRoot D:\BuildScratch\MagnitudeStage
 
-# Also wipe compile intermediates (release engine target, bun binaries, web/dist, native dist)
+# Also delete compile intermediates and the repo-local planner bundle
 pwsh -NoProfile -File scripts/clean-portable-windows.ps1 -Deep
 ```
 
@@ -131,7 +139,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 | `MAGNITUDE_HOME` | Portable root; data defaults to `<HOME>\.magnitude` |
 | `MAGNITUDE_DATA_DIR` | Explicit data root (wins over HOME default) |
 | `MAGNITUDE_MODELS_DIR` | Model read/write root (may be outside HOME) |
-| `MAGNITUDE_PORTABLE=1` | Force portable gates (no external discovery, no HF Hub, manual model work) |
+| `MAGNITUDE_PORTABLE=1` or `true` | Force portable gates (no external discovery, no HF Hub, manual model work). Set `MAGNITUDE_HOME` too to relocate data. |
 | `MAGNITUDE_MANUAL_MODEL_WORK=1` | Idle assessment / enrichment / download resume until requested |
 | `MAGNITUDE_DISABLE_HF_HUB=1` | Engine refuses Hugging Face Hub HTTP |
 | `MAGNITUDE_OTEL` / `MAGNITUDE_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_*` | OTLP export; **loopback hosts only** (non-local endpoints are ignored) |
@@ -142,13 +150,15 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 
 ## Models
 
+The [0.3.41 upstream baseline](https://github.com/magnitudedev/magnitude/commit/ba5c8e927dae0c393e7d016fc698ca1f15f0af8d) adds support for the `mistral5` GGUF dialect used by Mistral 5 / NemoChonk and for Muse Glimmer 1.5 30B, including vision and DFlash2. Catalog changes for NemoChonk and DeepSeek V4.1 Flash 1214 do not install weights. Supply compatible GGUF files and any separate projector or drafter locally.
+
 - **Discovery:** local folders only (`modelsDirectory` / `MAGNITUDE_MODELS_DIR` / configured paths). Adding a folder **lists** models; it does **not** start Measuring or a full assessment pass.
 - **No first-run “Start with a model”** onboarding screen on this branch.
 - **No Hugging Face:** CLI/ACN/engine reject hub search, pull, login, and OAuth.
 - **No Explore / recommend / families** on this branch.
 - **Assessment / Measure / first Load:**
   - **Measure** is a fast **fit check** (`assess_one`): memory placement / DoesNotFit. It is not the full hardware benchmark.
-  - While Measure runs the row shows **Measuring…**; when it finishes → **Load**. Speed may say **After first load** until decode estimates exist.
+  - While Measure runs the row shows **Measuring…**. A fitting model then shows **Load**, even while hardware measurements are pending. Speed may say **After first load** until decode estimates exist.
   - Measure also **nudges** the standing hardware measurement job so it can finish in the background before you click Load.
   - **First Load** (cold machine) does the heavy one-time work: wait for hardware figures → compile kernels → optimize → load weights. Later loads skip that wait. Settings shows `Waiting for hardware measurements` then `Compiling kernels` / `Optimizing model` / etc.
   - **Est. tok/s on the model row:** after each finished Chat / OpenAI generation, ACN records observed decode speed and refreshes the card (including when Measure / auto-Measure already published a cost-model `Estimated` prior). One-token replies and jitter under ~0.5 tok/s do not refresh. Restart rehydrates the latest sample from serving-usage history while performance would otherwise still be Pending.
@@ -156,7 +166,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
   - **`prices_pending` on Load:** if Load is refused because standing hardware prices are missing or stale, ACN **Measures once automatically and retries Load** in the same request (no extra click). Console: `… hardware prices pending — measuring, then retrying Load`. If Measure or the retry still fails, the usual error is shown.
   - Progress: serve console `[portable] Measure RPC …` / `assess_one …`; hardware nudge logged too. Copy in `.magnitude/logs/inference.log`.
   - `magnitude models assess` still writes `run-model-work` for the whole-library background pool.
-- **DoesNotFit:** after Measure, UI shows a warning; Load is still allowed (engine may still fail for memory). **Unsupported** still refuses Load. Assessed DoesNotFit / Unsupported are still **omitted** from `GET /inference/v1/models`.
+- **DoesNotFit:** after Measure, the UI offers **Force load** with a warning. The engine can still run out of memory. **Unsupported** still refuses Load. Both assessed states are **omitted** from `GET /inference/v1/models`.
 - **Drafter / MTP:** Hub-free listing (local / on-disk only). If Load fails with insufficient VRAM while a Drafter is attached, portable may shed the Drafter once and retry Load.
 - **Context:** portable UI and `setModelContext` allow any ladder rung; `fits` is advisory (“May not fit”), not a write lock.
 - **Projector / chat template:** Auto / None / Path (and Off for template); Path uses a local file picker in the browser UI.
@@ -167,8 +177,9 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 Opened by `serve` (embedded app):
 
 - **Models** — local list, Measure/Load/Stop, context / drafter / mmproj / chat-template / thinking controls
-- **Chat** — branching edit/retry/fork; thinking level only in composer chat settings; model picker shows file names; context-usage ring + stats popover (see [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md))
-- **Settings** — theme, chat font size, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
+- **Chat** — a new chat prefers the loaded model if available for chat, otherwise the first servable text model. The picker shows file names. Edit and Retry create siblings; Fork creates a new chat. The context ring opens usage stats. See [chat sessions](../packages/acn/docs/chat-sessions.md).
+- **Appearance** — change font size or **Chat content width** in the composer settings or **Settings → General**. The default maximum is 760 px; enter `-1` for full available width. These preferences are stored in the browser, not in `config.backup.json`.
+- **Settings** — theme, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
 - **API** — OpenAI-compatible access hints (Connections renamed for portable)
 
 No Explore page, no Popular on Hugging Face, no Desktop chrome, no Start-with-a-model onboarding.
@@ -198,11 +209,11 @@ Not implemented: `GET /v1/models/{id}`, `/v1/completions`, `/embeddings`.
 
 ## Diff vs `main`
 
-See the **Removed / Disabled / Added** tables in the [README](../README.md).
+See the **Removed / Disabled / Added** tables in the [README](../README.md) for product differences and the [portable module map](./portable-modules/README.md) for source paths, rebase decisions and focused checks.
 
 ## Merging / rebasing upstream
 
-Before every upgrade from `main`, re-run the strip gates so Hub / Explore / cloud / remote OTLP do not come back. Checklist and high-risk regressions (Context / Drafter): **[portable-merge.md](./portable-merge.md)**.
+Follow the [upgrade playbook](./portable-merge.md) to audit the incoming changes and the resolved tree. Verify offline Context and Drafter behavior and preserve the portable chat tree.
 
 ## Publishing
 
