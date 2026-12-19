@@ -7,7 +7,13 @@ export type AppearancePreference = typeof AppearancePreferenceSchema.Type
 export type ResolvedAppearance = Exclude<AppearancePreference, "system">
 export type ChatFontSize = "sm" | "md" | "lg" | "xl" | "xxl"
 
+/** Chat content column max width in CSS pixels, or `-1` for full available width. */
+export type ChatMaxWidthPx = number
+
 const CHAT_FONT_STORAGE_KEY = "magnitude:chat-font-size"
+const CHAT_MAX_WIDTH_STORAGE_KEY = "magnitude:chat-max-width"
+/** Matches the previous fixed chat transcript / composer column (`max-w-[760px]`). */
+export const DEFAULT_CHAT_MAX_WIDTH_PX = 760
 
 const chatFontMetrics: Record<
   ChatFontSize,
@@ -23,6 +29,7 @@ const chatFontMetrics: Record<
 const listeners = new Set<() => void>()
 let preference: AppearancePreference = "system"
 let chatFontSize: ChatFontSize = "md"
+let chatMaxWidthPx: ChatMaxWidthPx = DEFAULT_CHAT_MAX_WIDTH_PX
 let initialized = false
 let mediaQuery: MediaQueryList | null = null
 
@@ -43,6 +50,22 @@ const readStoredChatFontSize = (): ChatFontSize | undefined => {
     : undefined
 }
 
+/** Accepts `-1` (fluid) or a positive integer pixel width. */
+export const parseChatMaxWidthPx = (raw: string): ChatMaxWidthPx | undefined => {
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) return undefined
+  const value = Number(trimmed)
+  if (value === -1) return -1
+  if (Number.isInteger(value) && value > 0) return value
+  return undefined
+}
+
+const readStoredChatMaxWidthPx = (): ChatMaxWidthPx | undefined => {
+  if (typeof localStorage === "undefined") return undefined
+  const stored = localStorage.getItem(CHAT_MAX_WIDTH_STORAGE_KEY)
+  return stored === null ? undefined : parseChatMaxWidthPx(stored)
+}
+
 const applyChatFontSize = (): void => {
   const metrics = chatFontMetrics[chatFontSize]
   document.documentElement.style.setProperty("--chat-font-size", metrics.size)
@@ -51,11 +74,19 @@ const applyChatFontSize = (): void => {
   document.documentElement.dataset.chatFontSize = chatFontSize
 }
 
+const applyChatMaxWidth = (): void => {
+  // -1 → 100% so `min(100%, var(--chat-content-max-width))` tracks the viewport.
+  const css = chatMaxWidthPx === -1 ? "100%" : `${chatMaxWidthPx}px`
+  document.documentElement.style.setProperty("--chat-content-max-width", css)
+  document.documentElement.dataset.chatMaxWidth = String(chatMaxWidthPx)
+}
+
 const applyAppearance = (): void => {
   const resolved = getResolvedAppearance()
   document.documentElement.dataset.theme = resolved
   document.documentElement.style.colorScheme = resolved
   applyChatFontSize()
+  applyChatMaxWidth()
 }
 
 const publish = (): void => {
@@ -66,12 +97,14 @@ const publish = (): void => {
 export const initializeAppearance = (
   initial: AppearancePreference = "system",
   initialChatFontSize?: ChatFontSize,
+  initialChatMaxWidthPx?: ChatMaxWidthPx,
 ): void => {
   if (initialized) return
   initialized = true
   injectPaletteCssVars()
   preference = initial
   chatFontSize = initialChatFontSize ?? readStoredChatFontSize() ?? "md"
+  chatMaxWidthPx = initialChatMaxWidthPx ?? readStoredChatMaxWidthPx() ?? DEFAULT_CHAT_MAX_WIDTH_PX
   mediaQuery = matchMedia("(prefers-color-scheme: dark)")
   mediaQuery.addEventListener("change", () => {
     if (preference === "system") publish()
@@ -96,9 +129,23 @@ export const setChatFontSize = (next: ChatFontSize): void => {
   publish()
 }
 
+export const setChatMaxWidthPx = (next: ChatMaxWidthPx): void => {
+  if (next !== -1 && !(Number.isInteger(next) && next > 0)) return
+  if (chatMaxWidthPx === next) return
+  chatMaxWidthPx = next
+  try {
+    localStorage.setItem(CHAT_MAX_WIDTH_STORAGE_KEY, String(next))
+  } catch {
+    // localStorage may be unavailable in restricted contexts.
+  }
+  publish()
+}
+
 export const getAppearancePreference = (): AppearancePreference => preference
 
 export const getChatFontSize = (): ChatFontSize => chatFontSize
+
+export const getChatMaxWidthPx = (): ChatMaxWidthPx => chatMaxWidthPx
 
 export const subscribeAppearance = (listener: () => void): (() => void) => {
   listeners.add(listener)
@@ -114,6 +161,9 @@ export const useAppearancePreference = (): AppearancePreference =>
 
 export const useChatFontSize = (): ChatFontSize =>
   useSyncExternalStore(subscribeAppearance, getChatFontSize, () => "md")
+
+export const useChatMaxWidthPx = (): ChatMaxWidthPx =>
+  useSyncExternalStore(subscribeAppearance, getChatMaxWidthPx, () => DEFAULT_CHAT_MAX_WIDTH_PX)
 
 export const useResolvedAppearance = (): ResolvedAppearance =>
   useSyncExternalStore(

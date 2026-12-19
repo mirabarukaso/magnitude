@@ -220,8 +220,10 @@ function ChatView({
   ) => {
     clearError()
     revokeUploadPreviews(registry.get(chatDraft(null)).uploads)
-    // The new chat keeps this model and starts from its settings.
-    const nextSettings = { model: effectiveSettings.model }
+    // Overflow carryover keeps this chat's model; a plain New chat defaults to the model loaded here.
+    const nextSettings = carryover
+      ? { model: effectiveSettings.model }
+      : { model: preferred ? Option.some(ServingModelId.make(preferred)) : none() }
     if (carryover && id !== null) {
       void carryoverChatTurnToNewDraft(
         registry,
@@ -513,7 +515,7 @@ function ChatView({
             ) : (
               <div
                 ref={pinTranscript}
-                className="mx-auto max-w-[760px] space-y-8 pb-8 pt-7 pr-1"
+                className="mx-auto max-w-[min(100%,var(--chat-content-max-width,760px))] space-y-8 pb-8 pt-7 pr-1"
               >
                 {messages.map((message, index) =>
                   message._tag === "user" ? (
@@ -637,7 +639,7 @@ function ChatView({
               </div>
             )}
           </div>
-          <div className="mx-auto w-full max-w-[760px] shrink-0 pb-4 pt-3">
+          <div className="mx-auto w-full max-w-[min(100%,var(--chat-content-max-width,760px))] shrink-0 pb-4 pt-3">
             {active && chat && (
               <ChatRequestStatus
                 response={active}
