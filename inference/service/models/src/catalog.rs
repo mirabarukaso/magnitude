@@ -1320,13 +1320,9 @@ pub fn load_release_catalog(planner_bundle_path: &Path) -> Result<ReleaseCatalog
     let planner_bundle_bytes: &'static [u8] = Box::leak(planner_bundle_bytes.into_boxed_slice());
     let planner_bundle =
         PlannerBundle::parse(planner_bundle_bytes).map_err(InventoryError::Integrity)?;
-    let manifest: ReleasePlannerManifest = serde_json::from_slice(planner_bundle.manifest())
+    let mut manifest: ReleasePlannerManifest = serde_json::from_slice(planner_bundle.manifest())
         .map_err(|error| InventoryError::Integrity(format!("invalid planner manifest: {error}")))?;
-    let source = catalog_source()?;
-    let catalog = catalog_from_planner_inputs(&source, &manifest.planner_inputs)?;
-    validate_runtime_catalog(&catalog)?;
-    validate_resolved_catalog(&catalog, &source)?;
-    validate_planner_inputs(&catalog, &manifest.planner_inputs)?;
+    // Check the entire on-disk bundle, including entries retired since it was built.
     let mut expected_inputs = BTreeMap::new();
     for input in manifest.planner_inputs.values() {
         for (digest, size) in input.packages().flat_map(ReleasePlannerPackage::inputs) {
@@ -1356,6 +1352,23 @@ pub fn load_release_catalog(planner_bundle_path: &Path) -> Result<ReleaseCatalog
             )));
         }
     }
+    let source = catalog_source()?;
+    let lock = model_catalog_lock_from(CATALOG_LOCK.as_bytes(), &source)?;
+    let allow_partial = crate::preview::huggingface_hub_disabled();
+    let catalog =
+        catalog_from_planner_inputs(&source, &lock, &manifest.planner_inputs, allow_partial)?;
+    validate_runtime_catalog(&catalog)?;
+    validate_resolved_catalog(&catalog, &source, &lock, allow_partial)?;
+    // Only compatible inputs may seed lookups by bundle key, path or file content.
+    if allow_partial && manifest.planner_inputs.len() != catalog.models.len() {
+        let active = catalog
+            .models
+            .iter()
+            .map(recommendable_model_bundle_key)
+            .collect::<BTreeSet<_>>();
+        manifest.planner_inputs.retain(|key, _| active.contains(key));
+    }
+    validate_planner_inputs(&catalog, &manifest.planner_inputs)?;
     let mut weight_samples = BTreeMap::new();
     for (bundle_key, input) in &manifest.planner_inputs {
         if let Some(sample) = &input.target.weight_sample {
@@ -1454,8 +1467,7 @@ fn validate_runtime_catalog(catalog: &RecommendableModelCatalog) -> Result<(), I
                 && package.properties.intrinsic_quality_id.is_some()
         })
         .count();
-    if catalog.models.is_empty()
-        || model_ids.len() != catalog.models.len()
+    if model_ids.len() != catalog.models.len()
         || target_package_ids.len() != catalog.models.len()
         || catalog.models.iter().any(|model| {
             let target = match &model.configuration.bundle {
@@ -1520,18 +1532,12 @@ fn validate_planner_inputs(
         .map(recommendable_model_bundle_key)
         .collect::<BTreeSet<_>>();
     let artifact_bundles = artifacts.keys().cloned().collect::<BTreeSet<_>>();
-    let lenient = portable_allows_incomplete_planner_bundle();
-    if (!lenient && artifact_bundles != catalog_bundles)
-        || (lenient && !catalog_bundles.iter().all(|key| artifact_bundles.contains(key)))
-    {
+    if artifact_bundles != catalog_bundles {
         return Err(InventoryError::Integrity(
             "release planner inputs do not exactly cover the catalog bundles".to_owned(),
         ));
     }
     for (bundle_key, artifact) in artifacts {
-        if lenient && !catalog_bundles.contains(bundle_key) {
-            continue;
-        }
         let bundle = catalog
             .models
             .iter()
@@ -1612,7 +1618,8 @@ impl GeneratedReleaseCatalog {
         progress: impl FnMut(usize, usize),
     ) -> Result<Vec<u8>, InventoryError> {
         let source = catalog_source()?;
-        validate_resolved_catalog(&self.catalog, &source)?;
+        let lock = model_catalog_lock_from(CATALOG_LOCK.as_bytes(), &source)?;
+        validate_resolved_catalog(&self.catalog, &source, &lock, false)?;
         validate_planner_inputs(&self.catalog, &self.planner_inputs)?;
         let manifest = serde_json::to_vec(&ReleasePlannerManifest {
             planner_inputs: self.planner_inputs.clone(),
@@ -2355,6 +2362,8 @@ fn materialize_planner_package(
 fn validate_resolved_catalog(
     catalog: &RecommendableModelCatalog,
     source: &CatalogSource,
+    lock: &ModelCatalogLock,
+    allow_partial: bool,
 ) -> Result<(), InventoryError> {
     if !catalog.diagnostics.is_empty() {
         return Err(InventoryError::Integrity(format!(
@@ -2376,18 +2385,14 @@ fn validate_resolved_catalog(
                 .map(|(_, variant)| (model.id.as_str(), variant.variant_id.as_str()))
         })
         .collect::<BTreeSet<_>>();
-    let lenient = portable_allows_incomplete_planner_bundle();
     if actual.len() != catalog.models.len()
-        || (!lenient
-            && (actual.len() != expected.len()
-                || !expected.iter().all(|identity| actual.contains(identity))))
-        || (lenient && !actual.iter().all(|identity| expected.contains(identity)))
+        || !actual.is_subset(&expected)
+        || (!allow_partial && actual.len() != expected.len())
     {
         return Err(InventoryError::Integrity(
             "release catalog does not exactly cover its source declarations".to_owned(),
         ));
     }
-    let lock = model_catalog_lock()?;
     for model in &catalog.models {
         let declaration = source
             .models
@@ -2592,27 +2597,41 @@ fn recommendable_model(
     })
 }
 
-/// Portable / Hub-disabled installs do not ship or refresh curated Explore catalog headers.
-/// An older planner bundle may omit newly declared models (e.g. after merging main); local GGUF
-/// serving must still start. Full coverage is required when catalog builds are allowed.
-fn portable_allows_incomplete_planner_bundle() -> bool {
-    crate::preview::huggingface_hub_disabled()
+/// Only a well-formed pin can be obsolete. Malformed sources must still fail validation.
+fn stale_planner_source(
+    source: &ModelPackageSource,
+    expected_repository: &str,
+    lock: &ModelCatalogLock,
+) -> bool {
+    matches!(
+        source,
+        ModelPackageSource::HuggingFace { repository, revision }
+            if valid_commit(revision)
+                && (repository != expected_repository || lock.get(repository) != Some(revision))
+    )
 }
 
 fn catalog_from_planner_inputs(
     source: &CatalogSource,
+    lock: &ModelCatalogLock,
     inputs: &BTreeMap<ServableModelBundleKey, ReleasePlannerInput>,
+    allow_partial: bool,
 ) -> Result<RecommendableModelCatalog, InventoryError> {
+    // A valid older bundle can have no surviving pins, but must not start out empty.
+    if inputs.is_empty() {
+        return Err(InventoryError::Integrity("empty planner manifest".to_owned()));
+    }
     let by_identity = inputs
-        .values()
-        .map(|input| ((input.model_id.clone(), input.variant_id.clone()), input))
+        .iter()
+        .map(|(key, input)| {
+            ((input.model_id.clone(), input.variant_id.clone()), (key, input))
+        })
         .collect::<BTreeMap<_, _>>();
     if by_identity.len() != inputs.len() {
         return Err(InventoryError::Integrity(
             "planner bundle contains duplicate catalog model identities".to_owned(),
         ));
     }
-    let lenient = portable_allows_incomplete_planner_bundle();
     let mut models = Vec::new();
     for declaration in &source.models {
         for (declared_source, variant) in declaration.variants() {
@@ -2622,8 +2641,8 @@ fn catalog_from_planner_inputs(
                 CatalogVariantId::new(variant.variant_id.clone())
                     .map_err(|error| InventoryError::Integrity(error.to_string()))?,
             );
-            let Some(input) = by_identity.get(&identity) else {
-                if lenient {
+            let Some(&(key, input)) = by_identity.get(&identity) else {
+                if allow_partial {
                     continue;
                 }
                 return Err(InventoryError::Integrity(format!(
@@ -2631,6 +2650,19 @@ fn catalog_from_planner_inputs(
                     declaration.id, variant.variant_id
                 )));
             };
+            // Overwrite upgrades reuse the previous bundle offline. A changed target or
+            // separate draft invalidates the whole pair, not the user's local GGUF files.
+            if allow_partial {
+                let target = &input.target.package.source;
+                let draft = input.draft.as_ref().zip(declaration.draft_repository());
+                if stale_planner_source(target, &declared_source.repository, lock)
+                    || draft.is_some_and(|(draft, repository)| {
+                        stale_planner_source(&draft.package.source, repository, lock)
+                    })
+                {
+                    continue;
+                }
+            }
             let model = recommendable_model(
                 source,
                 declaration,
@@ -2640,7 +2672,7 @@ fn catalog_from_planner_inputs(
                 input.draft.as_ref().map(|draft| draft.package.clone()),
                 &input.target.properties,
             )?;
-            if !inputs.contains_key(&recommendable_model_bundle_key(&model)) {
+            if key != &recommendable_model_bundle_key(&model) {
                 return Err(InventoryError::Integrity(format!(
                     "planner bundle key does not match catalog model {} variant {}",
                     declaration.id, variant.variant_id
@@ -2649,7 +2681,7 @@ fn catalog_from_planner_inputs(
             models.push(model);
         }
     }
-    if !lenient && models.len() != inputs.len() {
+    if !allow_partial && models.len() != inputs.len() {
         return Err(InventoryError::Integrity(
             "planner bundle contains models absent from the source catalog".to_owned(),
         ));
@@ -3557,6 +3589,97 @@ mod tests {
         assert!(!is_later_shard("model-00001-of-00003.gguf"));
         assert!(is_later_shard("model-00002-of-00003.gguf"));
         assert!(!is_later_shard("model.gguf"));
+    }
+
+    #[test]
+    fn portable_upgrade_distinguishes_stale_pins_from_invalid_revisions() {
+        let repository = "publisher/model";
+        let lock = BTreeMap::from([(repository.to_owned(), "a".repeat(40))]);
+        let stale = |revision| {
+            let source = ModelPackageSource::HuggingFace {
+                repository: repository.to_owned(),
+                revision,
+            };
+            stale_planner_source(&source, repository, &lock)
+        };
+        assert!(!stale("a".repeat(40)));
+        assert!(stale("b".repeat(40)));
+        assert!(!stale("invalid".to_owned()));
+    }
+
+    #[test]
+    fn portable_upgrade_requires_a_nonempty_manifest_even_when_no_pins_survive() {
+        let source = catalog_source().unwrap();
+        let lock = model_catalog_lock().unwrap();
+        assert!(catalog_from_planner_inputs(&source, &lock, &BTreeMap::new(), true).is_err());
+        let empty = RecommendableModelCatalog {
+            models: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        validate_runtime_catalog(&empty).unwrap();
+        validate_resolved_catalog(&empty, &source, &lock, true).unwrap();
+        assert!(validate_resolved_catalog(&empty, &source, &lock, false).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires MAGNITUDE_HOME and MAGNITUDE_CATALOG_BUNDLE from a previous portable build"]
+    fn portable_upgrade_loads_previous_planner_bundle() {
+        assert!(crate::preview::huggingface_hub_disabled());
+        let path = std::env::var_os("MAGNITUDE_CATALOG_BUNDLE").expect("set MAGNITUDE_CATALOG_BUNDLE");
+        let release =
+            load_release_catalog(Path::new(&path)).expect("load the previous bundle offline");
+        let original: ReleasePlannerManifest =
+            serde_json::from_slice(release.planner_bundle.manifest()).unwrap();
+        let keys = release
+            .catalog
+            .models
+            .iter()
+            .map(recommendable_model_bundle_key)
+            .collect::<BTreeSet<_>>();
+        eprintln!(
+            "Retained {} of {} planner entries",
+            keys.len(),
+            original.planner_inputs.len()
+        );
+        assert!(!keys.is_empty(), "use a fixture with some compatible entries");
+        assert_eq!(keys, release.planner_inputs.keys().cloned().collect());
+        assert!(release.weight_samples.keys().all(|key| keys.contains(key)));
+        let mut lock = model_catalog_lock().unwrap();
+        for (repository, revision, _) in release.file_headers.keys() {
+            assert!(
+                lock.iter()
+                    .any(|(name, pin)| name.eq_ignore_ascii_case(repository) && pin == revision)
+            );
+        }
+
+        // Simulate a draft-only update, then a release with every pin changed.
+        let source = catalog_source().unwrap();
+        let (key, draft) = release
+            .planner_inputs
+            .iter()
+            .find_map(|(key, input)| {
+                let draft = input.draft.as_ref()?;
+                (draft.package.source != input.target.package.source).then_some((key, draft))
+            })
+            .expect("use a fixture with a separate draft");
+        let ModelPackageSource::HuggingFace { repository, .. } = &draft.package.source else {
+            panic!("expected a pinned draft");
+        };
+        lock.insert(repository.clone(), "0".repeat(40));
+        let select = |lock: &ModelCatalogLock| {
+            catalog_from_planner_inputs(&source, lock, &original.planner_inputs, true)
+        };
+        let remaining = select(&lock).unwrap();
+        assert!(
+            !remaining
+                .models
+                .iter()
+                .any(|model| &recommendable_model_bundle_key(model) == key)
+        );
+        for pin in lock.values_mut() {
+            *pin = "0".repeat(40);
+        }
+        assert!(select(&lock).unwrap().models.is_empty());
     }
 
     #[test]

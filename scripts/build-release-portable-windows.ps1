@@ -8,6 +8,7 @@
   root is the portable layout (cli/, .magnitude/, run-portable.cmd). Extract over an
   existing install to overwrite. Intermediate host tarballs and the staged tree under
   release/portable-windows are removed after the zip is written.
+  Refuses a staging tree that contains .magnitude\config.backup.json.
 
 .EXAMPLE
   pwsh -File scripts/build-release-portable-windows.ps1
@@ -37,6 +38,7 @@ if (-not $PortableRoot) {
   $PortableRoot = Join-Path $repoRoot 'release\portable-windows'
 }
 $PortableRoot = [IO.Path]::GetFullPath($PortableRoot)
+Assert-PortableStagingRoot -PortableRoot $PortableRoot
 $output = Join-Path $repoRoot ("release\" + $HostId)
 $catalog = Join-Path $repoRoot 'inference\target\catalog-inputs'
 $distRoot = Join-Path $repoRoot 'release\dist'
@@ -78,11 +80,8 @@ $shell = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { 'pwsh.exe' } 
   -PortableOnly
 if ($LASTEXITCODE -ne 0) { throw "windows.ps1 failed with exit $LASTEXITCODE" }
 
-# Fresh staging tree so the zip never inherits stale files from a prior incremental stage.
-if (Test-Path -LiteralPath $PortableRoot) {
-  Remove-Item -LiteralPath $PortableRoot -Recurse -Force
-}
 $version = Stage-PortableWindowsLayout `
+  -Fresh `
   -RepoRoot $repoRoot `
   -HostId $HostId `
   -HostOutput $output `
@@ -95,17 +94,9 @@ Write-PortableExternalUpdateHints `
   -CatalogOutputDir $catalog
 
 if (-not $ZipPath) {
-  New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
   $ZipPath = Join-Path $distRoot ("magnitude-portable-windows-" + $version + '-' + $HostId + '.zip')
 }
 $ZipPath = [IO.Path]::GetFullPath($ZipPath)
-$zipParent = Split-Path -Parent $ZipPath
-if ($zipParent -and -not (Test-Path -LiteralPath $zipParent)) {
-  New-Item -ItemType Directory -Force -Path $zipParent | Out-Null
-}
-if (Test-Path -LiteralPath $ZipPath) {
-  Remove-Item -LiteralPath $ZipPath -Force
-}
 
 Write-Host "==> Packing portable zip at $ZipPath"
 # Zip root = MAGNITUDE_HOME layout (cli/, .magnitude/, run-portable.cmd).
@@ -117,6 +108,7 @@ if (Test-Path -LiteralPath $output) {
   Remove-Item -LiteralPath $output -Recurse -Force
 }
 if (-not $KeepPortableRoot) {
+  Assert-PortableStagingRoot -PortableRoot $PortableRoot
   Write-Host "==> Removing staged portable tree at $PortableRoot (zip is the deliverable)"
   Remove-Item -LiteralPath $PortableRoot -Recurse -Force
 }

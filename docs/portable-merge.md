@@ -1,8 +1,8 @@
-# Portable merge / upgrade playbook
+# Upgrading portable from official main
 
 How to bring official `main` into the `portable` branch without reintroducing removed outbound surfaces, and without replacing portable chat / fork features with upstream linear chat.
 
-Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). Chat tree protocol: [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md) (also linked from [AGENTS.md](../AGENTS.md)). After strip + rebuild, publish with [portable-release.md](./portable-release.md).
+Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). Code owners, merge decisions and focused checks: [portable module map](./portable-modules/README.md). Chat protocol: [chat sessions](../packages/acn/docs/chat-sessions.md). Publication is a separate [release workflow](./portable-release.md).
 
 ## Allowed outbound (only)
 
@@ -21,159 +21,101 @@ Everything else that dials the network for product features is **out**.
 
 **Engine / runtime upgrades:** produce artifacts in the repo → `Stage-PortableWindowsLayout` into the chosen `PortableRoot` (`MAGNITUDE_HOME`) → run from there.
 
-See [portable.md — RED LINE](./portable.md#red-line--build-must-not-touch-the-default-user-magnitude-home).
+See [portable build and runtime restrictions](./portable.md#red-line--no-unauthorized-downloads-compile-or-serve).
+
+## Local linear upgrade
+
+Use a linear rebase for this branch. If a shared branch must retain its published history, agree on a merge before starting. Both workflows require the same audit. Do not publish as part of the local upgrade.
+
+1. Check `git status -sb`, `git worktree list` and `git remote -v`. Start with a clean tree. Here `origin` is `magnitudedev/magnitude` and `fork` is the publishing remote. Verify the URLs, not just the names.
+2. Run `git fetch origin main`. Record the old `main` and `portable` tips, the fetched SHA and `git merge-base portable origin/main`. Save both local tips as uniquely named backup branches. Stop if `git merge-base --is-ancestor main origin/main` fails: local `main` has commits outside the fetched history.
+3. On `main`, run `git merge --ff-only origin/main`. Inspect `git log --oneline portable..main` and `git diff --name-status <base> main`, where `<base>` is the recorded merge base. Classify paths below and run the incoming audit **before** replay.
+4. Create a temporary branch from the saved `portable` tip. Review `git log --reverse --no-merges <base>..HEAD` and `git log --merges <base>..HEAD`. A linear rebase skips merge commits. For each old merge, inspect `git show --cc <merge>` and compare its tree with both parents. Preserve manual resolutions, including deletions that later patches assume.
+5. On the temporary branch, run `git rebase -i --no-update-refs --no-rebase-merges --onto main <base>`. Keep commits in order; insert `break` at historical merge boundaries when needed to verify the replay. `--no-update-refs` protects the original branches and backups from automatic ref updates.
+6. At each conflict, record `git show -s --oneline REBASE_HEAD` and the unmerged paths from `git status --short` before resolving. During rebase, **ours** is the new base plus already replayed commits; **theirs** is the patch being replayed. Resolve by behavior, not by choosing one side for a whole directory. Pause for product decisions that the rules below do not settle.
+7. Finish the strip, [verify the candidate](#verify-the-candidate) and run the [focused checks](#smoke-after-upgrade). Only then move local `portable` to the verified commit, provided the old tip has not changed. Keep the backups. If the fork still has the old history, follow the [publication precautions](./portable-release.md#publishing-after-a-rebase).
 
 ## Tiered upgrade workflow (A–D)
 
-Classify every incoming path before resolving conflicts. Default merge style: **`git merge origin/main` into `portable`** (record conflict resolution in history), then finish strip in the **same** upgrade — not “merge now, strip later.”
+Classify changes by responsibility. A file can contain both upstream engine work and portable behavior. Use the [module decisions](./portable-modules/README.md#how-to-resolve-a-change) for individual entry points, not whole-file conflict resolution.
 
 | Tier | Take / keep | Action on conflict |
 |------|-------------|--------------------|
-| **A — Core** | `inference/engine/**`, `inference/seismic/**`, catalog / conversion (e.g. Mistral 5 / NemoChonk), service residency if touched | **Accept upstream.** Re-smoke Load / `prices_pending` after. |
+| **A — Core** | `inference/engine/**`, `inference/seismic/**`, catalog, conversion, service residency | Take upstream fixes while preserving local template overrides, cache paths, offline gates and Load behavior. |
 | **B — Portable product** | `scripts/build-portable*.ps1`, `web/src/portable-strip.ts`, `**/portable.rs`, `isPortableRuntime`, OTLP loopback, Measure UX, Drafter hub-free | **Prefer portable.** |
 | **C — Fork features** | [`packages/storage/src/config/config-backup.ts`](../packages/storage/src/config/config-backup.ts), auto-Measure in [`packages/acn/src/model-commands.ts`](../packages/acn/src/model-commands.ts), chat tree / UI | **Prefer portable.** Do **not** replace with `main` linear chat. |
 | **D — Strip** | `.changeset`, `packages/release/**` NSIS / Desktop installer, revived Desktop / CI / Explore / HF / cloud routes, Mintlify `docs/*.mdx` | **Delete or re-gate** per README Removed / Disabled tables. |
 
-**Low priority / re-strip (not portable product):** CLI HF pagination, harness connectors, Mintlify docs, Windows installer C sources — cut or leave gated; do not spend review time merging them as product.
+### Verify the candidate
 
-```text
-git fetch origin main
-# confirm tip (note SHA)
-git merge origin/main          # on portable; no force
-# resolve by tiers A → B → C → D
-# re-run strip checklist below
-# smoke (see Smoke after upgrade)
-# docs: keep this file + README “Upgrading from main” aligned
-# publish: docs/portable-release.md  (do not push until reviewed)
-```
-
-Prefer **merge** when you need a single recorded conflict-resolution commit (matches prior portable upgrades). Prefer **rebase** only when history must stay linear — same strip obligations either way.
+- `git merge-base --is-ancestor main HEAD` must succeed. For a linear upgrade, `git rev-list --merges main..HEAD` must be empty. Compare the replayed subjects and order with the saved list; account for skipped or folded patches.
+- Compare `git diff --name-status <old-portable> HEAD` with the incoming paths. Explain any changes outside that set. Review `git diff main HEAD` for lost portable features or unrelated upstream reversions. Check removed directories for **new** files that the original deletion patch never named.
+- Review automatic merges separately. In `inference/engine/src/host.rs`, preserve both architecture-aware drafter binding and template Off/Path. In `packages/release/scripts/assemble.ts`, keep Desktop refusal and exclude Docker assembly. Keep the portable workspace set in `bun.lock`.
+- Match the launcher version in `packages/launcher/package.json` and `bun.lock` to `cliVersion` in [release-plan.json](../packages/release/release-plan.json). Run `bun run packages/version/scripts/generate-version.ts` **without `--dev`**; verify the generated CLI version, ACN revision and RPC version. The development counter defaults to the user home.
+- Run `git diff --check <old-portable> HEAD`. Distinguish inherited whitespace from new errors; do not trim meaningful context lines in vendored patch files.
+- Report old and new tips, actual conflicts by commit and path, decisions, automatic merges reviewed, excluded changes, audit results and any checks not run.
 
 ## Chat quarantine (list only — do not merge ACN chat from main)
 
 Portable owns session **tree** protocol (edit / retry siblings, fork, active path). That is specified in [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md). Official `main` in recent ranges often has **no** changes under ACN / web chat; when it does, treat those paths as quarantine.
 
-### Quarantine paths (conflict → prefer portable + chat-sessions.md)
-
-- `packages/acn-protocol/src/schemas/session-event.ts`, `chat-message.ts`, `chat.ts`
-- `packages/acn/src/chat/**`
-- `packages/storage/src/chat/**`
-- `web/src/components/chat/**`
-- `packages/client-common/src/chat/**`
-
-### Chat-adjacent upstream (engine only — take with Tier A)
-
-These are **inference chat templates / grammar**, not ACN session protocol. Take them with the engine upgrade:
-
-- `inference/engine/chat/**` (e.g. `templates.rs`, `artifacts.rs`, tool grammar tests)
-- `inference/engine/templates/**` (native Jinja, float digits, patches under `provenance/patches/`)
+Use the [session tree and UI paths](./portable-modules/state.md#session-tree--preserve) for quarantine. Take [engine templates, scheduling and grammar](./portable-modules/inference.md#engine-and-templates--upstream) with Tier A, retaining the documented overrides.
 
 After the conflict pass, record a short **Chat quarantine report**: any conflicted quarantine paths, and confirmation that ACN chat stayed on portable. If upstream touched only engine templates, say so explicitly.
 
-## `config.backup` (Tier C)
-
-Zip overwrite replaces seed `config.json`. Portable mirrors a complete config to `config.backup.json` and restores it on start when the live file is only a seed.
-
-- Implementation: `packages/storage/src/config/config-backup.ts` + `storage.ts` (`configBackupFile` under `MAGNITUDE_HOME`)
-- Product copy: [portable.md — Config overwrite safety](./portable.md#config-overwrite-safety)
-- On merge conflict in storage config paths: **prefer portable**
-
-## `prices_pending` auto-Measure + Load retry (Tier C)
-
-Cold Load can refuse with `prices_pending` while hardware prices are missing/stale. Portable Load path: detect that refusal → run Measure **once** → retry Load.
-
-- Implementation: `isPricesPendingFailure` + Load retry in `packages/acn/src/model-commands.ts`
-- On merge conflict in model-commands Load path: **prefer portable**
-- Focused check: `bun test src/model-commands.test.ts` under `packages/acn` (includes “measures once then retries Load”)
+Other Tier C contracts: preserve [seed overwrite recovery](./portable-modules/state.md#overwrite-recovery--preserve) and the [one-shot `prices_pending` retry](./portable-modules/inference.md#measure-and-load--override).
 
 ## Before every merge **or rebase** (mandatory overreach audit)
 
 Do this on the **incoming tip**, then again on the **working tree after conflict resolution**. Same rules for `git merge` and `git rebase`.
 
 1. **Read the README Removed / Disabled tables** — they are the strip checklist.
-2. **Diff the incoming tip** (`git log portable..origin/main --oneline`, then classify by tier A–D).
+2. **Diff from the recorded merge base** to the fetched official tip, then classify by tier A–D. Use the [read-only comparison](./portable-modules/README.md#read-only-comparison) to identify overlaps with the fork.
 3. **Assume new Hub / Explore / cloud / update / remote-telemetry / default-home code will land** and plan to delete or gate it before shipping a portable build.
 4. **List chat-adjacent engine deltas**; quarantine ACN chat paths (do not merge `main` session tree).
 5. **Run the overreach audit below** — fail the upgrade if any item is red.
-6. **Do not merge-and-forget** — finish strip + audit in the same upgrade, or leave an explicit follow-up list of paths still to cut.
+6. **Finish the strip in the same upgrade.** If a gate is unresolved, keep the candidate separate and list the remaining paths.
 
 ### Overreach audit (RED LINE — every upgrade)
 
-Search the merge/rebase delta (`git diff <portable-tip>..<upstream-tip>` and the post-resolve tree) for:
+Search the incoming delta (`git diff <base> main`) and the resolved tree, including paths Git merged without a conflict:
 
 | Check | How / where | Fail if |
 |-------|-------------|---------|
-| Default user home as model-store / cache | `rg '~/.magnitude|USERPROFILE.*\\.magnitude|homedir\\(\\).*magnitude' package.json inference/package.json scripts packages/release/resources` | Any **build** or **catalog** script still points store/cache at user home |
+| Default user home as model-store / cache | Search build scripts, package scripts and installer resources for `USERPROFILE`, `LOCALAPPDATA`, `homedir()` and `~/.magnitude` | Any build or catalog step uses a default Magnitude directory for data, rather than checking a forbidden path |
 | Any product download (compile or serve) | No catalog-tool, no Hub, no install.ps1 in build/serve; hints → `refresh-portable-planner-bundle.ps1 -AllowHub` only; portable-only skips inference smoke | Auto Hub / first-run catalog refresh / `-RebuildCatalog` downloading |
 | Hosted installer revived | `install.ps1` / `install.sh` entry must refuse unless `MAGNITUDE_ALLOW_OFFICIAL_INSTALLER=1` | Entry path installs into `%USERPROFILE%\.magnitude` / `~/.magnitude` without refuse |
 | `cache:clear` / derived-cache scripts | `scripts/clear-derived-cache.ts` | Clears `homedir()/.magnitude` when `MAGNITUDE_HOME` / `MAGNITUDE_DATA_DIR` unset (must use repo scratch or portable data root) |
 | Hub / download without gate | New call sites in `inference/service/models`, ACN HF, CLI pull | Missing `huggingface_hub_disabled` / `isPortableRuntime` refuse |
 | Explore / cloud / update / remote OTLP | web Explore, recommendations, provider catalog, gateways, telemetry | Revived without `PORTABLE_STRIP_*` / loopback / portable no-op |
-| Desktop / CI / Changesets / Mintlify | `desktop/`, `.github/workflows`, `.changeset`, `docs/*.mdx`, `windows-installer.c` | Paths reappear on the branch |
+| Desktop / CI / Changesets / Mintlify / Docker | `desktop/`, `.github/actions`, `.github/workflows`, `.changeset`, `docs/**/*.mdx`, `windows-installer.c`, `packaging/docker/` | Removed paths or packaging entry points reappear |
 | Engine delivery | Only `Stage-PortableWindowsLayout` into chosen `PortableRoot` | Compile-time tool writes engine/runtime into default user home |
+| Upgrade output | Both builds call `Assert-PortableStagingRoot` before compilation and again at staging | Seed-only output cannot be reused, or a tree containing `.magnitude/config.backup.json` can be overwritten, deleted or packaged by a build |
 
 **Record in the upgrade reply:** which audit rows were checked, any hits, and how they were confined or refused.
 
 ## Strip checklist (re-run after conflict resolution)
 
-### Must stay gone or hard-gated
+Review all four boundaries, including clean merges. Follow the linked source and check instructions:
 
-| Surface | Typical locations | Portable expectation |
-|---------|-------------------|----------------------|
-| Hugging Face Hub HTTP | `inference/service/models` preview/download, `send_hub_request`, ACN HF account / search / pull | Refuse when `MAGNITUDE_PORTABLE` / `MAGNITUDE_HOME` / `MAGNITUDE_DISABLE_HF_HUB` |
-| Explore / Popular / recommend feeds | `web/` Explore UI, ACN `recommendations`, engine Explore catalog attach | `PORTABLE_STRIP_EXPLORE`; empty Explore; no curated feeds |
-| Hub-backed drafter catalog | `assess_auto_drafter_rungs`, `catalog_bundle_materials`, `drafter_list` Hub reach | Hub-free list only; never fail context options on catalog Hub resolve |
-| Cloud provider catalog refresh | `provider-model-catalog.ts` | Refresh no-op; local offerings only |
-| Cloud inference gateways | Codex / Hermes / Claude Code proxies in ACN server | Routes not registered |
-| Hosted updates | CLI update, Desktop update chrome, magnitude.dev checks | Skipped / refused; portable Settings copy |
-| Engine binary fetch | ACN ICN `Release` + GitHub Releases URL | Portable → local `Installation` only |
-| External model discovery | HF / LM Studio / llama.cpp / Ollama cache scans | Off under portable env |
-| Remote OTLP | `MAGNITUDE_OTEL*` / `OTEL_EXPORTER_OTLP_*`, ACN `tracing.ts`, Rust `telemetry.rs` | Non-loopback ignored |
-| Desktop / NSIS / Changesets / Mintlify docs site | packaging, `.changeset`, `docs/*.mdx`, `windows-installer.c` | Not on this branch (`git rm` modify/delete conflicts that revive them) |
-| Catalog-tool / Hub at build or serve | `build-portable*.ps1`, ACN first-run refresh, `MAGNITUDE_ALLOW_CATALOG_BUILD` | Must stay absent; tips after build only |
-| Hosted CLI/Desktop installers | `packages/release/resources/install.ps1`, `install.sh` | Entry refuses unless `MAGNITUDE_ALLOW_OFFICIAL_INSTALLER=1`; never run from portable build |
-| Derived-cache clear | `scripts/clear-derived-cache.ts` | `MAGNITUDE_DATA_DIR` / `MAGNITUDE_HOME` / repo `portable-catalog-store` only — never silent `homedir()/.magnitude` |
-| HF paste / login UI copy | `candidate-errors.ts`, Drafter picker, Settings HF row | Portable copy: local GGUF / absolute path only |
-
-### Portable detection (keep aligned)
-
-Treat as portable when **any** of:
-
-- `MAGNITUDE_HOME` non-empty
-- `MAGNITUDE_PORTABLE=1` / `true`
-- (engine) `MAGNITUDE_DISABLE_HF_HUB=1` for Hub refuse only
-
-TypeScript: `isPortableRuntime` / `isMagnitudePortable`. Rust: `portable::is_portable` / `huggingface_hub_disabled`. UI compile flags: `PORTABLE_CLI_UI`, `PORTABLE_STRIP_EXPLORE`.
-
-If one layer keys only on `MAGNITUDE_PORTABLE` and another on `MAGNITUDE_HOME`, Hub or Explore can leak after a merge — fix the mismatch before shipping.
-
-### High-risk merge regressions (context / Drafter)
-
-These broke after a `main` merge once; re-check them every upgrade:
-
-1. **Context picker** — `assess_contexts` / `assess_auto_drafter_rungs` must not `?` through Hub `resolve_material` / `catalog_bundle_materials` under portable. Plain rungs must still load if Auto drafter assessment cannot run offline.
-2. **Drafter picker** — list via `drafter_list_hub_free`; Embedded / Local / on-disk only. No “Paste a Hugging Face link…” copy (`candidate-errors` + picker placeholder).
-3. **`model_target`** — catalog IDs without local release headers must not dial Hub; fall back to installed custom material or fail offline-cleanly.
+1. [Build and distribution](./portable-modules/build.md) — removed trees and their references, hosted installer guards, portable-only packaging, staging and cache isolation.
+2. [Runtime and network](./portable-modules/runtime.md) — aligned detection, no Hub, Explore, external discovery, hosted updates, engine downloads, cloud routes or remote OTLP.
+3. [Inference and models](./portable-modules/inference.md) — re-check offline Context, Drafter and `model_target` every upgrade. For catalog, lock or loader changes, run the [previous-bundle regression](./portable-modules/inference.md#planner-bundle--override).
+4. [Persistent state and chat](./portable-modules/state.md) — config recovery, notice-only upgrades, session replay and branch controls.
 
 ## Smoke after upgrade
 
 Cheapest checks that answer the question first; escalate only if something conflicted heavily.
 
-1. **Strip presence** — no `.changeset/`, no `docs/*.mdx`, no Desktop tree, no `windows-installer.c`; `portable.rs` / `isPortableRuntime` / `portable-strip.ts` still agree on env.
+1. **Isolation** — use disposable data under a dedicated `MAGNITUDE_HOME`. Check CLI, ACN and engine detection and the UI strip flags. Test `portable external discovery` in `packages/acn/src/icn/discovery-roots.test.ts`.
 2. **`config.backup`** — `bun test src/config/storage.test.ts` under `packages/storage` (backup + restore after portable seed overwrite).
 3. **`prices_pending`** — `bun test src/model-commands.test.ts` under `packages/acn` (auto-Measure once + Load retry).
-4. **Manual / product smoke** (when shipping a zip): config restore after overwrite → cold Load → Context dialog → Drafter dialog (embedded / local) → chat edit / retry / fork (verify **portable** chat still works; do **not** pull `main` ACN chat).
-5. Optional: incremental `scripts/build-portable-cli-windows.ps1` if Tier A engine conflicts were large.
+4. **Chat and models** — target `src/chat/folds.test.ts`, sibling and branch-selection cases in `src/chat/commands.test.ts`, and `src/observed-decode-speed.test.ts` under `packages/acn`. In `web`, check portable Measure / Force load and advisory Context cases in `owned-models.test.tsx` and `context-picker.test.tsx`.
+5. **Windows compilation** — follow [inference guidance](../inference/AGENTS.md) for OS changes. On a native x64 MSVC host with cached dependencies, run `cargo check --locked --offline -p magnitude-service-server -p magnitude-kernel-formation -p magnitude-engine-cli` from `inference/` in a VS developer shell. Record the target used. A compile check is not a model or zip smoke test.
+6. **Before publishing** — run the [release smoke checks](./portable-release.md#smoke-before-publish) on an isolated copy. Follow [AGENTS.md](../AGENTS.md#running-checks-and-measurements) for hardware checks.
 
 ## Docs after an upgrade
 
 - Update README Removed / Disabled / Added if the strip set changed.
-- Keep this file’s tier table and strip checklist in sync with real gates (`portable.rs`, `portable-strip.ts`, ACN `isPortableRuntime`, OTLP loopback helpers).
+- Update the [module map](./portable-modules/README.md#maintenance) when paths, symbols, gates or focused checks change. Keep the tier table and audit aligned with the decisions.
 - Point publish steps at [portable-release.md](./portable-release.md).
-
-## Playbook summary
-
-```text
-fetch → classify (A–D + chat quarantine list) → merge origin/main
-  → tiered resolve → strip → quarantine report → smoke → portable-release.md
-```
