@@ -412,23 +412,45 @@ impl ModelInstances {
 
     /// Portable load admission: assess only this model when needed; DoesNotFit warns but allows
     /// Load with the user's Fixed (or native) profile; Unsupported still refuses.
+    ///
+    /// Chat and inference load on demand, so a model that is not yet in the idle assessment
+    /// snapshot is measured here instead of refusing with "click Measure first".
     async fn portable_serving_target(
         &self,
         assessments: &dyn ModelAssessments,
-        target: ResolvedResidencyTarget,
+        mut target: ResolvedResidencyTarget,
         model_id: ModelId,
     ) -> Result<ResolvedResidencyTarget, InventoryError> {
-        let expected_choice = self
+        let mut expected_choice = self
             .environment
             .model_variants
             .model_context_choice(&target.model_id);
-        let snapshot = assessments.snapshot().await?;
-        let verdict = served_profile(
+        let mut snapshot = assessments.snapshot().await?;
+        let mut verdict = served_profile(
             &snapshot,
             &target.model_id,
             &target.configuration.profile,
             expected_choice,
         );
+        if matches!(
+            verdict,
+            ServedProfile::Unassessed | ServedProfile::Assessing
+        ) {
+            assessments.assess_one(&target.model_id).await?;
+            let (fresh_target, _) = self.target_for(model_id.clone())?;
+            expected_choice = self
+                .environment
+                .model_variants
+                .model_context_choice(&fresh_target.model_id);
+            snapshot = assessments.snapshot().await?;
+            verdict = served_profile(
+                &snapshot,
+                &fresh_target.model_id,
+                &fresh_target.configuration.profile,
+                expected_choice,
+            );
+            target = fresh_target;
+        }
         match verdict {
             ServedProfile::Served(profile) => {
                 let (fresh_target, fresh_drafter_choice) = self.target_for(model_id)?;

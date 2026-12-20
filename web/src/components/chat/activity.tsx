@@ -31,6 +31,7 @@ const phases = {
   preparing: "Preparing prompt",
   prefill: "Processing prompt",
   thinking: "Thinking",
+  generating: "Generating",
 }
 const DEFAULT_OPTIMIZING_BUDGET_MS = 60_000
 const budgetLabel = (ms: number) =>
@@ -48,6 +49,7 @@ const substatuses = {
   preparing: "Preparing conversation",
   prefill: "",
   thinking: "",
+  generating: "",
 }
 type Activity = keyof typeof phases
 const stages = {
@@ -60,7 +62,7 @@ const stages = {
   finalizing: "finalizing",
 } as const
 
-/** What a running response is waiting on, if anything: generating an answer needs no status. */
+/** What a running response is waiting on, or the live generation it is producing. */
 export const responseActivity = (
   response: ChatAssistantMessage,
   phase: Option.Option<LivePhase>
@@ -76,7 +78,7 @@ export const responseActivity = (
         case "model_loading":
           return stages[phase.stage]
         case "generating":
-          return response.content.at(-1)?._tag === "reasoning" ? "thinking" : undefined
+          return response.content.at(-1)?._tag === "reasoning" ? "thinking" : "generating"
       }
     },
   })
@@ -133,7 +135,7 @@ export function ChatActivityStatus({
     progress = percent(reported.completedTokens, reported.totalTokens)
     if (progress !== undefined) progressText = count(reported.completedTokens) + " / " + count(reported.totalTokens) + " tokens"
     measures.push(count(reported.cachedTokens) + " cached")
-  } else if (activity === "thinking") {
+  } else if (activity === "thinking" || activity === "generating") {
     const usage = Option.flatMap(live, (r) => r.usage)
     if (Option.isSome(usage)) measures.push(count(usage.value.completionTokens) + (usage.value.completionTokens === 1 ? " token" : " tokens"))
     const speed = Option.flatMap(live, tokensPerSecond)

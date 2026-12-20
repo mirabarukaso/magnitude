@@ -388,6 +388,142 @@ describe("load acknowledgement", () => {
     expect(demands).toEqual([MODEL_A, MODEL_A])
   })
 
+  it("portable: prices_pending after Loading admission measures once and retries Load", async () => {
+    const prior = process.env.MAGNITUDE_PORTABLE
+    process.env.MAGNITUDE_PORTABLE = "1"
+    try {
+      const demands: string[] = []
+      const assessed: string[] = []
+      const fixture = await loadFixture({ revision: 1, instances: [] }, (modelId) => {
+        demands.push(modelId)
+        return Effect.never
+      }, { onAssess: () => { assessed.push(MODEL_A) } })
+
+      const outcome = await fixture.run((commands) => Effect.gen(function* () {
+        const load = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)).pipe(Effect.fork)
+        yield* Effect.yieldNow()
+        yield* fixture.publish(loading(2))
+        yield* Effect.sleep("20 millis")
+        expect(Option.isNone(yield* Fiber.poll(load))).toBe(true)
+        yield* fixture.publish({
+          revision: 3,
+          instances: [{
+            id: "instance-1",
+            modelId: MODEL_A,
+            lifecycle: {
+              _tag: "Failed",
+              failure: {
+                _tag: "Operation",
+                code: "prices_pending",
+                message: "Magnitude is still measuring this computer.",
+                retryable: true,
+              },
+            },
+          }],
+        })
+        yield* Effect.sleep("20 millis")
+        yield* fixture.publish(loading(4))
+        yield* fixture.publish({
+          revision: 5,
+          instances: [{
+            id: "instance-2",
+            modelId: MODEL_A,
+            lifecycle: {
+              _tag: "Ready",
+              allocation: {
+                contextWindowTokens: 4096,
+                memoryDomains: [],
+                promptGroupPlaces: { held: 1, capacity: 1 },
+              },
+              device: { id: "cuda:0", backend: "cuda" },
+            },
+          }],
+        })
+        return yield* Fiber.join(load)
+      }))
+
+      expect(outcome).toMatchObject({ _tag: "Right", right: {} })
+      expect(assessed).toEqual([MODEL_A])
+      expect(demands).toEqual([MODEL_A, MODEL_A])
+    } finally {
+      if (prior === undefined) delete process.env.MAGNITUDE_PORTABLE
+      else process.env.MAGNITUDE_PORTABLE = prior
+    }
+  })
+
+  it("portable: Load reports Failed after admission, and a superseded Load returns when the instance leaves", async () => {
+    const prior = process.env.MAGNITUDE_PORTABLE
+    process.env.MAGNITUDE_PORTABLE = "1"
+    try {
+      const fixture = await loadFixture({ revision: 1, instances: [] }, () => Effect.never)
+      const failed = await fixture.run((commands) => Effect.gen(function* () {
+        const load = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)).pipe(Effect.fork)
+        yield* Effect.yieldNow()
+        yield* fixture.publish(loading(2))
+        yield* Effect.sleep("20 millis")
+        yield* fixture.publish({
+          revision: 3,
+          instances: [{
+            id: "instance-1",
+            modelId: MODEL_A,
+            lifecycle: {
+              _tag: "Failed",
+              failure: {
+                _tag: "Operation",
+                code: "model_load_failed",
+                message: "The worker exited.",
+                retryable: true,
+              },
+            },
+          }],
+        })
+        return yield* Fiber.join(load)
+      }))
+      expect(failed).toMatchObject({ _tag: "Left", left: { _tag: "LocalModelMutationFailed", code: "model_load_failed" } })
+
+      const superseded = await loadFixture({ revision: 1, instances: [] }, () => Effect.never)
+      const switched = await superseded.run((commands) => Effect.gen(function* () {
+        const loadA = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_A)).pipe(Effect.fork)
+        yield* Effect.yieldNow()
+        yield* superseded.publish(loading(2))
+        yield* Effect.sleep("20 millis")
+        expect(Option.isNone(yield* Fiber.poll(loadA))).toBe(true)
+        const loadB = yield* commands.loadModel(Schema.decodeUnknownSync(ModelIdSchema)(MODEL_B)).pipe(Effect.fork)
+        yield* Effect.yieldNow()
+        yield* superseded.publish({
+          revision: 3,
+          instances: [{
+            id: "instance-b",
+            modelId: MODEL_B,
+            lifecycle: { _tag: "Loading", stage: "preparing", fraction: 0 },
+          }],
+        })
+        const aOutcome = yield* Fiber.join(loadA)
+        yield* superseded.publish({
+          revision: 4,
+          instances: [{
+            id: "instance-b",
+            modelId: MODEL_B,
+            lifecycle: {
+              _tag: "Ready",
+              allocation: {
+                contextWindowTokens: 4096,
+                memoryDomains: [],
+                promptGroupPlaces: { held: 1, capacity: 1 },
+              },
+              device: { id: "cuda:0", backend: "cuda" },
+            },
+          }],
+        })
+        return { aOutcome, bOutcome: yield* Fiber.join(loadB) }
+      }))
+      expect(switched).toMatchObject({ _tag: "Right", right: { aOutcome: {}, bOutcome: {} } })
+    } finally {
+      if (prior === undefined) delete process.env.MAGNITUDE_PORTABLE
+      else process.env.MAGNITUDE_PORTABLE = prior
+    }
+  })
+
   it("portable: after VRAM Failed with Drafter attached, sheds Drafter once and retries to Ready", async () => {
     const prior = process.env.MAGNITUDE_PORTABLE
     process.env.MAGNITUDE_PORTABLE = "1"
