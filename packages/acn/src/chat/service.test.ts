@@ -823,3 +823,75 @@ describe("Chat watch", () => {
     }))
   })
 })
+
+describe("Chat fork", () => {
+  const forkOnce = (service: ChatService, chatId: SessionId, through?: MessageId) =>
+    Effect.gen(function* () {
+      const forkId = newChat()
+      yield* service.fork({
+        chatId,
+        forkId,
+        through: through === undefined ? Option.none() : Option.some(through),
+      })
+      return forkId
+    })
+
+  it("copies the active path into a new linear chat and leaves the source unchanged", async () => {
+    const f = await fixture(() => Stream.fromIterable([thought("Plan"), text("Done"), done()]))
+    const chatId = newChat()
+    const first = payload(chatId, "Hello")
+    await f.run(Effect.gen(function* () {
+      const service = yield* ChatService
+      yield* service.start(first)
+      yield* ended(service, chatId)
+      const source = yield* service.watch(chatId).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
+      if (source._tag !== "snapshot") throw new Error("expected snapshot")
+      const forkId = yield* forkOnce(service, chatId, first.responseId)
+      const forked = yield* service.watch(forkId).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
+      if (forked._tag !== "snapshot") throw new Error("expected fork snapshot")
+      expect(forked.messages.map((message) => message.id)).toEqual(source.messages.map((message) => message.id))
+      expect(forked.chat.title.startsWith("Fork of ")).toBe(true)
+      expect((yield* service.list(0, 10)).chats.map((chat) => chat.id).sort()).toEqual([chatId, forkId].sort())
+      const again = yield* service.watch(chatId).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
+      if (again._tag !== "snapshot") throw new Error("expected source snapshot")
+      expect(again.messages.map((message) => message.id)).toEqual(source.messages.map((message) => message.id))
+    }))
+  })
+
+  it("refuses to fork while a response is running", async () => {
+    const f = await fixture(endless)
+    const chatId = newChat()
+    await f.run(Effect.gen(function* () {
+      const service = yield* ChatService
+      yield* service.start(payload(chatId))
+      yield* streaming(service, chatId)
+      expect((yield* Effect.flip(forkOnce(service, chatId)))._tag).toBe("ChatBusy")
+    }))
+  })
+
+  it("persists a fork through SQLite after a finished response", async () => {
+    const root = mkdtempSync(join(tmpdir(), "magnitude-chat-fork-"))
+    try {
+      const f = await Effect.runPromise(sqliteServiceFixture(() => Stream.fromIterable([
+        thought("Plan"),
+        text("Done"),
+        done(),
+      ]), root))
+      const chatId = newChat()
+      const first = payload(chatId, "Hello")
+      await f.run(Effect.gen(function* () {
+        const service = yield* ChatService
+        yield* service.start(first)
+        yield* ended(service, chatId)
+        const forkId = yield* forkOnce(service, chatId, first.responseId)
+        const forked = yield* service.watch(forkId).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
+        if (forked._tag !== "snapshot") throw new Error("expected fork snapshot")
+        expect(forked.messages).toHaveLength(2)
+        expect(lastResponse(forked.messages).content.map((part) => part.text)).toEqual(["Plan", "Done"])
+        expect(Option.isSome(lastResponse(forked.messages).end)).toBe(true)
+      }))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

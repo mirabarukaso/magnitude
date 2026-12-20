@@ -172,7 +172,7 @@ describe("Chat presentation", () => {
     expect(html).not.toContain("aria-expanded")
     expect(html).not.toContain("·")
   })
-  it("renders Thinking with its live output rate while reasoning is generated, and nothing while the answer is", () => {
+  it("renders Thinking with its live output rate while reasoning is generated, and keeps tokens and speed while the answer is", () => {
     const generating = live({ type: "generating" }, undefined, {
       usage: { promptTokens: 20, cachedTokens: 0, completionTokens: 1_234 },
       timings: { promptMs: 50, predictedMs: 30_000, samplerMs: 1, parserMs: 1, timeToFirstTokenMs: 240 },
@@ -183,8 +183,14 @@ describe("Chat presentation", () => {
     expect(thinking).toContain("1,234 tokens")
     expect(thinking).toContain("41.1 tok/s")
     const answering = running({ content: [{ type: "text", text: "Hi", time: { started: 200, ended: 300 } }] })
-    expect(renderToStaticMarkup(<ChatActivityStatus response={answering} live={generating} now={1100} />)).toBe("")
-    expect(renderToStaticMarkup(<ChatActivityStatus response={running()} live={generating} now={1100} />)).toBe("")
+    const answer = renderToStaticMarkup(<ChatActivityStatus response={answering} live={generating} now={1100} />)
+    expect(answer).toContain('aria-label="Generating"')
+    expect(answer).toContain("1,234 tokens")
+    expect(answer).toContain("41.1 tok/s")
+    const started = renderToStaticMarkup(<ChatActivityStatus response={running()} live={generating} now={1100} />)
+    expect(started).toContain('aria-label="Generating"')
+    expect(started).toContain("1,234 tokens")
+    expect(started).toContain("41.1 tok/s")
   })
   it("renders compiled kernel count and compact percentage while compiling", () => {
     const html = renderToStaticMarkup(

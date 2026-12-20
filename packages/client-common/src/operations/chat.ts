@@ -13,7 +13,9 @@ const RetryChatResponse = mutation(Rpcs.retry, (client) => client.chat.retry)
 const EditChatMessage = mutation(Rpcs.edit, (client) => client.chat.edit)
 const SelectChatBranch = mutation(Rpcs.selectBranch, (client) => client.chat.selectBranch)
 const ForkChat = mutation(Rpcs.fork, (client) => client.chat.fork, {
-  synchronize: () => QueryClient.invalidate(ListChats.match({})),
+  // ListChats is keyed by offset/limit; match() invalidates every page. match({}) throws
+  // because those fields are required, which fails the mutation after the fork already exists.
+  synchronize: () => QueryClient.invalidate(ListChats.match()),
 })
 const StopChatResponse = mutation(Rpcs.stop, (client) => client.chat.stop)
 const RenameChat = mutation(Rpcs.rename, (client) => client.chat.rename)

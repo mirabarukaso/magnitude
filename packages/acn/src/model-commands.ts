@@ -148,8 +148,8 @@ export const ModelCommandsLive: Layer.Layer<
     Stream.runHead,
   )
   /**
-   * After admission, wait until this model's newest instance is Ready or Failed. Used only for the
-   * portable Drafter/MTP shed path — normal Load still returns at Loading.
+   * After admission, wait until this model's newest instance is Ready or Failed. Used for the
+   * portable Drafter/MTP shed path — non-portable Load still returns at Loading.
    */
   const readyOrFailed = (modelId: ModelId) => instances.changes.pipe(
     Stream.map(({ instances: current }) => current.findLast((instance) => instance.modelId === modelId)),
@@ -168,6 +168,37 @@ export const ModelCommandsLive: Layer.Layer<
       const lifecycle = instance.value.lifecycle
       if (lifecycle._tag === "Ready") return Effect.succeed({ _tag: "Ready" as const })
       return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromInstanceFailure(lifecycle.failure) })
+    }),
+  )
+  /**
+   * Portable Load waits past Loading so a later `prices_pending` or other Failed is visible.
+   * Stop, replacement, or a superseded switch can remove the instance; treat that as Ended
+   * so the Load call does not hang.
+   */
+  const settledLoad = (modelId: ModelId) => instances.changes.pipe(
+    Stream.map(({ instances: current }) => current.findLast((instance) => instance.modelId === modelId)),
+    Stream.filter((instance) => {
+      const tag = instance?.lifecycle._tag
+      return instance === undefined || tag === "Ready" || tag === "Failed" || tag === "Stopping"
+    }),
+    Stream.runHead,
+    Effect.flatMap((instance) => {
+      if (Option.isNone(instance)) {
+        return Effect.fail(new LocalModelMutationFailed({
+          code: "model_load_failed",
+          message: "The model load ended before Magnitude could observe Ready or Failed.",
+          retryable: true,
+        }))
+      }
+      if (instance.value === undefined || instance.value.lifecycle._tag === "Stopping") {
+        return Effect.succeed({ _tag: "Ended" as const })
+      }
+      const lifecycle = instance.value.lifecycle
+      if (lifecycle._tag === "Ready") return Effect.succeed({ _tag: "Ready" as const })
+      if (lifecycle._tag === "Failed") {
+        return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromInstanceFailure(lifecycle.failure) })
+      }
+      return Effect.succeed({ _tag: "Ended" as const })
     }),
   )
   /**
@@ -263,24 +294,48 @@ export const ModelCommandsLive: Layer.Layer<
         const model = (yield* localModels.state).models.find((entry) => entry.modelId === id)
         const shedEligible = shouldShedDrafterForVram(portable, model?.drafterChoice)
 
+        const retryAfterMeasure = Effect.gen(function* () {
+          writeLoadNote(`${id}: hardware prices pending — measuring, then retrying Load\n`)
+          yield* assessOnce(id)
+          return yield* requestLoad(id).pipe(Effect.either)
+        })
+
         let first = yield* requestLoad(id).pipe(Effect.either)
         // Standing prices missing/stale: Measure once, then retry Load so the user need not click Measure by hand.
         if (first._tag === "Left") {
           const refusal = modelCommandFailure("load", first.left)
-          if (isPricesPendingFailure(refusal)) {
-            writeLoadNote(`${id}: hardware prices pending — measuring, then retrying Load\n`)
-            yield* assessOnce(id)
-            first = yield* requestLoad(id).pipe(Effect.either)
+          if (isPricesPendingFailure(refusal)) first = yield* retryAfterMeasure
+        }
+        // requestLoad acknowledges at Loading. A later prices_pending failure is only visible
+        // on the instance lifecycle, so portable Load waits for Ready/Failed before deciding.
+        let observed: { readonly _tag: "Ready" } | { readonly _tag: "Failed"; readonly failure: LocalModelMutationFailed } | { readonly _tag: "Ended" } | undefined
+        if (portable && first._tag === "Right") {
+          observed = yield* settledLoad(id)
+          if (observed._tag === "Ended") return {}
+          if (observed._tag === "Failed" && isPricesPendingFailure(observed.failure)) {
+            yield* cancelActiveWarmDemand((current) => current === id)
+            first = yield* retryAfterMeasure
+            if (first._tag === "Right") {
+              observed = yield* settledLoad(id)
+              if (observed._tag === "Ended") return {}
+              if (observed._tag === "Failed" && isPricesPendingFailure(observed.failure)) {
+                return yield* Effect.fail(observed.failure)
+              }
+            } else {
+              observed = undefined
+            }
           }
         }
         // Warm Load normally returns at Loading. When portable + Drafter/MTP may need shedding,
         // wait for Ready/Failed so a later VRAM refusal is visible to this path.
         const shortage = first._tag === "Left"
           ? modelCommandFailure("load", first.left)
-          : shedEligible
-            ? yield* readyOrFailed(id).pipe(Effect.flatMap((terminal) =>
-              terminal._tag === "Ready" ? Effect.succeed(null) : Effect.succeed(terminal.failure)))
-            : null
+          : observed?._tag === "Failed"
+            ? observed.failure
+            : shedEligible && observed?._tag !== "Ready"
+              ? yield* readyOrFailed(id).pipe(Effect.flatMap((terminal) =>
+                terminal._tag === "Ready" ? Effect.succeed(null) : Effect.succeed(terminal.failure)))
+              : null
         if (shortage === null) return {}
         if (!shedEligible || !isGpuMemoryShortageFailure(shortage)) {
           return yield* Effect.fail(shortage)
