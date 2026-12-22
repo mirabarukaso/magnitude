@@ -539,7 +539,7 @@ function ChatView({
                                 setEditingText("")
                               }
                             }}
-                            className="block max-h-[40vh] min-h-14 w-full resize-none bg-transparent [field-sizing:content] text-sm leading-6 outline-none"
+                            className="chat-user-text block max-h-[40vh] min-h-14 w-full resize-none bg-transparent [field-sizing:content] outline-none"
                           />
                           <div className="flex justify-end gap-2">
                             <Button
@@ -576,7 +576,7 @@ function ChatView({
                         </div>
                       ) : (
                         message.text.length > 0 && (
-                          <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl bg-slate-150 px-4 py-3 text-sm leading-6 dark:bg-slate-800">
+                          <div className="chat-user-text max-w-full whitespace-pre-wrap rounded-2xl bg-slate-150 px-4 py-3 dark:bg-slate-800">
                             {message.text}
                           </div>
                         )
