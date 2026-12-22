@@ -509,7 +509,7 @@ export const makeAcnIcn = (dataDir: string = defaultDataDir()) => {
   );
   const supervisedProcess = Layer.provideMerge(makeSupervision(), process);
   const withClient = Layer.provideMerge(makeIcnClient().pipe(Layer.provide(icnHttpClient)), supervisedProcess);
-  const withHubCredential = isPortableRuntime(process.env)
+  const withHubCredential = isPortableRuntime(globalThis.process.env)
     ? withClient
     : Layer.provideMerge(
       HuggingFaceCredentialDeliveryLive.pipe(Layer.provideMerge(makeIcnHuggingFaceCredential())),

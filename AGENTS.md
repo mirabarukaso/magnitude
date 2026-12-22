@@ -6,7 +6,8 @@ for checks and measurements on hardware. See `inference/AGENTS.md` for engine wo
 
 Chat sessions (event log, message tree / active path, edit·retry siblings, fork, watch diffs) are
 specified in [`packages/acn/docs/chat-sessions.md`](packages/acn/docs/chat-sessions.md). Read that
-before changing chat protocol or folds; on rebase conflicts prefer it over linear-transcript code.
+before changing chat protocol or folds. On rebase conflicts prefer the portable lightweight Chat
+tree over official Agent V1 / Session.
 
 ## Portable safeguards
 
@@ -20,10 +21,12 @@ These rules apply to `portable` and its temporary upgrade branches.
   the working installation lives elsewhere. A seed `config.json` is expected. If the selected
   staging root contains `.magnitude/config.backup.json`, stop and use another output directory.
   Never remove the backup to make a build proceed or clean a live installation.
+- After fetching official `main`, fill the [upgrade judgment](docs/portable-upgrade-judge.md)
+  before any rebase. Skip the rebase when the incoming delta is only UI or already stripped surfaces.
 - Follow the [upgrade playbook](docs/portable-merge.md) before and after replaying commits.
   Use the [module map](docs/portable-modules/README.md) for code paths, decisions and focused checks.
-  Preserve the portable gates and chat tree even when Git merges cleanly. Report actual conflicts
-  separately from automatic merges. Stop for a decision if product behavior is ambiguous.
+  Preserve the portable gates and lightweight Chat tree even when Git merges cleanly. Report actual
+  conflicts separately from automatic merges. Stop for a decision if product behavior is ambiguous.
 - A local rebase does not authorize a push, tag, release or replacement of a running installation.
 
 ## Engineering principles

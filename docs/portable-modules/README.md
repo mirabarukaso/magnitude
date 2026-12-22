@@ -1,13 +1,13 @@
 # Portable module map
 
-Use this index twice during the [upgrade playbook](../portable-merge.md): classify the incoming changes before replay, then inspect the resulting code, including clean merges. The [product comparison](../../README.md#vs-main) defines what ships. These notes identify where the behavior lives and how to check it.
+Use this index after the [upgrade judgment](../portable-upgrade-judge.md) and twice during the [upgrade playbook](../portable-merge.md): classify the incoming changes before replay, then inspect the resulting code, including clean merges. The [product comparison](../../README.md#vs-main) defines what ships. These notes identify where the behavior lives and how to check it.
 
 ## Find the affected boundary
 
 - [Build and distribution](build.md) — deleted workspaces, installer and CI paths, shared release tooling, staging, launcher and cache roots.
 - [Runtime and network](runtime.md) — portable detection, Hub, discovery, Explore, updates, service routes and telemetry.
 - [Inference and models](inference.md) — upstream engine work, planner compatibility, templates, Context, Drafter, Measure and Load.
-- [Persistent state and chat](state.md) — config recovery, upgrade notices, session events, storage, active paths and UI preferences.
+- [Persistent state and chat](state.md) — config recovery, upgrade notices, portable Chat events, storage, active paths and UI preferences. Official Agent V1 / Session is out of scope.
 
 Follow the behavior across modules. For example, a new download command needs review at the CLI, ACN and engine boundaries, even if its UI is hidden. A file named `chat` may implement engine templates rather than stored conversations.
 

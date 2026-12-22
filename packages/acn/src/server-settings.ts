@@ -9,7 +9,6 @@ import {
   DirectoryPathSchema,
   emptySessionConfig,
   type AgentMode,
-  Files,
   Models,
   ServerSettingsFailed,
   type DirectoryListing,
@@ -548,7 +547,6 @@ export const ServerSettingsLive = Layer.effect(ServerSettings, Effect.gen(functi
       return { ...saved, recentMentions: Option.some([...new Set([...[...paths].reverse(), ...previous])].slice(0, 64)) }
     })).pipe(
       Effect.mapError(() => new ServerSettingsFailed({ message: "Recent mentions could not be saved. Check access to the Magnitude configuration and try again." })),
-      Effect.zipRight(poke(Files.searchMentions._tag)),
     ),
   })
 }))

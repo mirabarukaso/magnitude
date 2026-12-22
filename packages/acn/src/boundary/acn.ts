@@ -3,9 +3,7 @@ import { ChatModelDefaultsStore } from "../chat/model-defaults";
 import { ChatInference } from "../chat/inference";
 import { ServingUsage } from "../serving-usage";
 import { AcnRpcGroup } from "@magnitudedev/acn-protocol";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { Cause, Chunk, Effect, Stream } from "effect";
+import { Cause, Chunk, Effect, Option, Stream } from "effect";
 import { InferenceActivity } from "../inference-activity";
 import { ACN_VERSION } from "../version";
 import { makeHealthResponse } from "../identity";
@@ -16,16 +14,10 @@ import { Recommendations } from "../recommendations";
 import { ModelCommands } from "../model-commands";
 import { CustomModelCommands } from "../custom-model-commands";
 import { LocalInferenceHardware } from "../local-inference-hardware";
-import { FileMentionSearcher } from "../file-mention-searcher";
-import { FileSystemManager } from "../file-system-manager";
 import { ServerSettings } from "../server-settings";
 import { AcnHarnessConnections } from "../harness-connections";
-import { SkillCatalog } from "../skills/service";
 import { AcnOwner, requestOwner, watchApplicationOwner } from "../application-owner";
 import { HuggingFaceAccount } from "../hugging-face-account";
-
-/** A file request's folder, where `~` is the home folder of the user running Magnitude. */
-const homeRelative = (cwd: string) => cwd === "~" ? homedir() : cwd.startsWith("~/") ? join(homedir(), cwd.slice(2)) : cwd;
 
 /** Exhaustive server implementation of the composed ACN boundary. */
 export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
@@ -33,8 +25,6 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
     const chats = yield* ChatService;
     const modelDefaults = yield* ChatModelDefaultsStore;
     const inference = yield* ChatInference;
-    const fileSystemManager = yield* FileSystemManager;
-    const fileMentionSearcher = yield* FileMentionSearcher;
     const servingUsage = yield* ServingUsage;
     const inferenceActivity = yield* InferenceActivity;
     const changes = yield* AcnChanges;
@@ -45,7 +35,6 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
     const localInferenceHardware = yield* LocalInferenceHardware;
     const serverSettings = yield* ServerSettings;
     const harnessConnections = yield* AcnHarnessConnections;
-    const skills = yield* SkillCatalog;
     const owner = yield* AcnOwner;
     const huggingFace = yield* HuggingFaceAccount;
     const ownerRequest = (name: string, request: Parameters<typeof requestOwner>[0]) => observeRpcDefects(name, requestOwner(request).pipe(Effect.provideService(AcnOwner, owner)));
@@ -109,6 +98,9 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
       GetModelCatalog: () =>
         observeRpcDefects("GetModelCatalog", modelCatalog.state),
 
+      RefreshModelCatalog: () =>
+        observeRpcDefects("RefreshModelCatalog", modelCatalog.refresh.pipe(Effect.as({}))),
+
       GetRecommendations: ({ developerCountry }) =>
         observeRpcDefects("GetRecommendations", recommendations.get(developerCountry)),
 
@@ -148,13 +140,6 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
       SyncHarnessConnections: ({ harness }) => observeRpcDefects("SyncHarnessConnections", harnessConnections.sync(harness).pipe(Effect.as({}))),
       DisconnectHarness: ({ harness }) => observeRpcDefects("DisconnectHarness", harnessConnections.disconnect(harness).pipe(Effect.as({}))),
       DescribeHarnessSetup: request => observeRpcDefects("DescribeHarnessSetup", harnessConnections.describe(request)),
-
-      // Skills
-      WatchSkills: () => observeRpcStreamDefects("WatchSkills", skills.watch),
-      AddSkillFolder: ({ path }) => observeRpcDefects("AddSkillFolder", skills.addFolder(path).pipe(Effect.as({}))),
-      RemoveSkillFolder: ({ folder }) => observeRpcDefects("RemoveSkillFolder", skills.removeFolder(folder).pipe(Effect.as({}))),
-      SetSkillFolderEnabled: ({ folder, enabled }) => observeRpcDefects("SetSkillFolderEnabled", skills.setFolderEnabled(folder, enabled).pipe(Effect.as({}))),
-      SetSkillUse: ({ skill, use }) => observeRpcDefects("SetSkillUse", skills.setUse(skill, use).pipe(Effect.as({}))),
 
       // Application owner
       GetServiceActivity: () => observeRpcDefects("GetServiceActivity", inferenceActivity.count.pipe(
@@ -284,87 +269,6 @@ export const AcnBoundaryLive = AcnRpcGroup.toLayer(Effect.gen(function* () {
 
       SetModelLocationEnabled: ({ kind, enabled }) =>
         observeRpcDefects("SetModelLocationEnabled", customModelCommands.setLocationEnabled(kind, enabled).pipe(Effect.as({}))),
-
-      // Files
-      ListFiles: ({ cwd, glob, limit }) =>
-        observeRpcDefects(
-          "ListFiles",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.listFiles(directory, { glob, limit })),
-          )
-        ),
-
-      ReadFile: ({ cwd, path, format, offset, limit }) =>
-        observeRpcDefects(
-          "ReadFile",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.readFile(directory, { path, format, offset, limit })),
-          )
-        ),
-
-      ListDirectory: ({ cwd, path }) =>
-        observeRpcDefects(
-          "ListDirectory",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.listDirectory(directory, { path })),
-          )
-        ),
-
-      WriteFile: ({ cwd, path, content, baseSha256 }) =>
-        observeRpcDefects(
-          "WriteFile",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.writeFile(directory, { path, content, baseSha256 })),
-          )
-        ),
-
-      CheckFileExists: ({ cwd, path }) =>
-        observeRpcDefects(
-          "CheckFileExists",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.checkFileExists(directory, path)),
-          )
-        ),
-
-      WatchFile: ({ cwd, path }) =>
-        observeRpcStreamDefects(
-          "WatchFile",
-          Stream.unwrap(fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.map((directory) => fileMentionSearcher.watchFile(directory, path)),
-          ))
-        ),
-
-      ResolvePath: ({ cwd, path, checkExists }) =>
-        observeRpcDefects(
-          "ResolvePath",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => fileMentionSearcher.resolvePath(directory, { path, checkExists })),
-          )
-        ),
-
-      SearchMentions: ({ cwd, query, limit, visibleLimit, includeRecent }) =>
-        observeRpcDefects(
-          "SearchMentions",
-          fileSystemManager.normalizeDirectory(homeRelative(cwd)).pipe(
-            Effect.flatMap((directory) => Effect.flatMap(
-              serverSettings.recentMentions.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>)),
-              (recent) => fileMentionSearcher.searchMentions(directory, {
-                query,
-                limit,
-                visibleLimit,
-                includeRecent,
-                recent,
-              }),
-            )),
-          )
-        ),
-
-      SearchDirectories: ({ query, limit }) =>
-        observeRpcDefects("SearchDirectories", fileMentionSearcher.searchDirectories({ query, limit })),
-
-      OpenPath: ({ path }) => observeRpcDefects("OpenPath", fileSystemManager.openPath(homeRelative(path), false)),
-
-      RevealPath: ({ path }) => observeRpcDefects("RevealPath", fileSystemManager.openPath(homeRelative(path), true)),
 
       // Streams
       StreamChanges: () => observeRpcStreamDefects("StreamChanges", changes.stream),

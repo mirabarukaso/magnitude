@@ -4413,6 +4413,7 @@ impl ManagedModelCandidates {
                     projector: headers.projector().map(PathBuf::from),
                     identity,
                     headers: BTreeMap::new(),
+                    known_sizes: BTreeMap::new(),
                     package: Some(target_package),
                     _guards: Vec::new(),
                 },

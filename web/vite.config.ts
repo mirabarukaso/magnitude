@@ -26,14 +26,6 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: [
-      "@betteroffice/docx",
-      "@betteroffice/docx-react",
-      "@betteroffice/xlsx",
-      "@betteroffice/xlsx-react",
-      "@betteroffice/pptx",
-      "@betteroffice/pptx-react",
-      "@betteroffice/fonts",
-      "@betteroffice/fonts-cjk",
       "@magnitudedev/sdk",
       "@magnitudedev/client-common",
       "@magnitudedev/generate-id",

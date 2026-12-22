@@ -1,7 +1,7 @@
 # Chat sessions
 
 **Read this before changing chat protocol, folds, commands, watch diffs, or `chats.sqlite` format.**
-On rebase or upstream upgrade conflicts, prefer this document and the tests under `packages/acn/src/chat/` and `packages/acn-protocol/src/schemas/` over linear-transcript assumptions from older trees.
+On rebase or upstream upgrade conflicts, prefer this document and the tests under `packages/acn/src/chat/` and `packages/acn-protocol/src/schemas/` over official Agent V1 / Session. Judge incoming official `main` with [`docs/portable-upgrade-judge.md`](../../../docs/portable-upgrade-judge.md) before rebasing. This portable Chat tree is the product contract; do not replace it with Session RPC, files, skills or a side panel. External agents use `/inference/v1`.
 
 ## Model
 

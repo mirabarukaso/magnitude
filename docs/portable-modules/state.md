@@ -14,7 +14,7 @@ The package generator and runtime share a seed format. A change to either side n
 
 ## Session tree — PRESERVE
 
-The [session specification](../../packages/acn/docs/chat-sessions.md) owns event semantics. List changes to these paths separately from engine chat changes. Do not replay upstream linear-transcript behavior over the tree, even if Git merges cleanly.
+The [session specification](../../packages/acn/docs/chat-sessions.md) owns event semantics. List changes to these paths separately from engine chat changes and from official Agent V1 / Session. Do not replay official Session, files or skills over the portable tree, even if Git merges cleanly or deletes the portable Chat paths.
 
 - **Wire format:** `packages/acn-protocol/src/` — [session events](../../packages/acn-protocol/src/schemas/session-event.ts), [message schema](../../packages/acn-protocol/src/schemas/chat-message.ts), [chat schema](../../packages/acn-protocol/src/schemas/chat.ts) and [RPC boundary](../../packages/acn-protocol/src/boundary/chat.ts). A missing parent continues the current tip; it is not an explicit root.
 - **Persistence:** `packages/storage/src/chat/` — [stored events](../../packages/storage/src/chat/stored-event.ts), [session records](../../packages/storage/src/chat/session-record.ts) and [store](../../packages/storage/src/chat/store-live.ts). Preserve replay of legacy `replaces` events and old stored versions.

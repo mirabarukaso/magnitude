@@ -2,7 +2,7 @@
 
 **Unofficial portable fork build** of [Magnitude](https://github.com/magnitudedev/magnitude): Windows **CLI + embedded browser UI** for local GGUF models. This is **not** the official Magnitude Desktop app, NSIS installer, or hosted release channel.
 
-No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub, no cloud provider catalogs / cloud inference gateways. Allowed outbound: non-HF web search (when configured) and **loopback-only** OTLP.
+No Electron Desktop shell, no NSIS / LocalAppData installer, no Hugging Face Hub, no cloud provider catalogs / cloud inference gateways, and no in-process Agent runtime. Allowed outbound: non-HF web search (when configured) and **loopback-only** OTLP. External agents talk to `/inference/v1`.
 
 License: [Apache-2.0](LICENSE) (same as upstream).
 
@@ -13,6 +13,7 @@ License: [Apache-2.0](LICENSE) (same as upstream).
 | [docs/portable.md](docs/portable.md) | Build, layout, env, Models / Measure / Load, API overview |
 | [docs/portable-planner-bundle.md](docs/portable-planner-bundle.md) | Manual Hub refresh of planner bundle (`-AllowHub` only) |
 | [docs/openai-api.md](docs/openai-api.md) | OpenAI-compatible routes and examples |
+| [docs/portable-upgrade-judge.md](docs/portable-upgrade-judge.md) | Decide whether incoming official `main` needs a rebase |
 | [docs/portable-merge.md](docs/portable-merge.md) | Upgrade from `main`, preserve portable changes and verify the result |
 | [docs/portable-release.md](docs/portable-release.md) | Fork, default branch, GitHub Release, checksums, smoke test |
 
@@ -43,6 +44,8 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 | Product docs site | Mintlify `docs/*.mdx` (docs.magnitude.dev style) | Replaced by this README + `docs/portable.md` (+ `docs/openai-api.md`) |
 | GitHub Actions / Changesets | Release, Docker, Desktop, integrations CI; `.changeset` | Removed on this branch (local portable build only) |
 | Extra packages | `acn-dashboard`, `markdown-cst`, `integrations/*`, Docker packaging | Removed |
+| Official Agent V1 | In-process agent loop, Session RPC, working folders, files panel, skills | Not shipped. Lightweight Chat tree stays. External agents use `/inference/v1` |
+| Obsolete official packages | Official `main` already deleted `ai`, `providers`, `tracing`, `event-core`, `harness`, `skills`, `roles`, `scratchpad`, `shell-classifier`, `dom-extract`, `vcs`, and the old large `packages/agent` tree | Stay deleted. Do not restore them |
 | Install footprint | `%LOCALAPPDATA%`, uninstall registry, PATH registration | Not used; `MAGNITUDE_HOME` via relocatable `run-portable.cmd` |
 | First-run onboarding | “Start with a model” modal | Skipped |
 | Hugging Face Hub | Search, pull, login, OAuth, hub metadata / file downloads, upstream update sweeps | Hard-rejected in CLI / ACN / engine; HF catalog not attached; download start / resume refused |
@@ -72,12 +75,12 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 | Portable home | Relocatable `run-portable.cmd` (`MAGNITUDE_HOME=%~dp0`), Windows Job via `magnitude-launcher.exe` |
 | Build / clean | Incremental: `scripts/build-portable-cli-windows.ps1`; clean: `scripts/clean-portable-windows.ps1` |
 | Publish artifact | `scripts/build-release-portable-windows.ps1` → `release/dist/magnitude-portable-windows-*.zip` (extract-and-run; host tarballs discarded) |
-| Browser UI | Models, Chat, Settings and API (no Explore / HF / Desktop update chrome) |
+| Browser UI | Models, lightweight Chat, Settings and API (no Explore / HF / Desktop update chrome, no Agent / files / skills) |
 | On-demand Measure | **Measure** = fast fit check; first **Load** does hardware measurement + kernel compile (one-time). **Est. tok/s** refreshes from observed decode after each finished generation (even after Measure/`Estimated`). VRAM/RAM change → Measure again. Load refused with `prices_pending` → auto-Measure once + retry Load |
 | Config overwrite safety | Complete `config.json` mirrored to `config.backup.json`; portable seed overwrite restored from backup on start |
-| Chat | New chats prefer the loaded model. Edit/retry creates siblings; Fork starts a new chat. Adjustable font size and content width, context gauge and thinking controls — [chat sessions](packages/acn/docs/chat-sessions.md) |
+| Chat | Portable keeps the lightweight Chat tree, not official Agent V1 / Session. New chats prefer the loaded model. Edit/retry creates siblings; Fork starts a new chat. Adjustable font size and content width, context gauge and thinking controls — [chat sessions](packages/acn/docs/chat-sessions.md) |
 | Local file picks | Projector / chat-template Path choices with browser file picker |
-| OpenAI surface | `/inference/v1` + llama-style `/props`; see `docs/openai-api.md` |
+| OpenAI surface | `/inference/v1` + llama-style `/props` for local clients and external agents. The service does not run an agent. See `docs/openai-api.md` |
 | Non-HF web search | Exa-style tool search when configured (not Hugging Face) |
 | Loopback OTLP | Optional local collector only (`127.0.0.1` / `localhost`) |
 
@@ -85,7 +88,7 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 
 Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs.
 
-**Upgrading from `main`:** follow the [upgrade playbook](docs/portable-merge.md). Use the [portable module map](docs/portable-modules/README.md) to locate removed code, runtime gates and fork-specific behavior. Back up both branches, fast-forward local `main` from the official remote and rebase on a temporary branch. Compare the result with both the old `portable` and new `main` before moving `portable`. Publishing is separate.
+**Upgrading from `main`:** fetch official `main`, then run the [upgrade judgment](docs/portable-upgrade-judge.md). Rebase only when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, record a skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](docs/portable-merge.md) and the [portable module map](docs/portable-modules/README.md). Back up both branches, fast-forward local `main` from the official remote and rebase on a temporary branch. Compare the result with both the old `portable` and new `main` before moving `portable`. Publishing is separate. GitHub compare of `portable` against official `main` stays large: the product surfaces differ. Keep the fork default branch on `portable`.
 
 **RED LINE:** build, packaging and serve must not download product assets or access the default user Magnitude directories. [Planner bundles](docs/portable-planner-bundle.md) are local inputs; upgrade notices are hints only. Build [upgrade files](docs/portable.md#build-and-clean) under `release/portable-windows/` and copy them to a separate installation.
 

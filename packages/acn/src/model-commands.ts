@@ -11,7 +11,7 @@ import {
   type ModelId,
 } from "@magnitudedev/acn-protocol"
 import { IcnClient, IcnInstances, IcnProcess } from "@magnitudedev/icn"
-import type { ModelInstanceFailure } from "@magnitudedev/icn-protocol/schemas"
+import type { ModelInstance } from "@magnitudedev/icn-protocol/schemas"
 import { LocalModels } from "./local-models"
 import { icnCommandFailure, type IcnCommandError } from "./icn-command-failure"
 import { CustomModelCommands } from "./custom-model-commands"
@@ -25,12 +25,34 @@ export const isGpuMemoryShortageFailure = (failure: LocalModelMutationFailed): b
 export const isPricesPendingFailure = (failure: LocalModelMutationFailed): boolean =>
   failure.code === "prices_pending"
 
-const mutationFromInstanceFailure = (failure: ModelInstanceFailure): LocalModelMutationFailed =>
-  new LocalModelMutationFailed({
+/** Failed lifecycle fields sit next to a JsonValue index signature; require the mutation fields. */
+const mutationFromFailedLifecycle = (lifecycle: ModelInstance["lifecycle"]): LocalModelMutationFailed => {
+  if (lifecycle._tag !== "Failed") {
+    return new LocalModelMutationFailed({
+      code: "model_load_failed",
+      message: "The model instance did not report a failure.",
+      retryable: true,
+    })
+  }
+  const failure = lifecycle.failure
+  if (
+    failure === null || typeof failure !== "object" || Array.isArray(failure)
+    || !("code" in failure) || typeof failure.code !== "string"
+    || !("message" in failure) || typeof failure.message !== "string"
+    || !("retryable" in failure) || typeof failure.retryable !== "boolean"
+  ) {
+    return new LocalModelMutationFailed({
+      code: "model_load_failed",
+      message: "The model instance failed without a usable failure record.",
+      retryable: true,
+    })
+  }
+  return new LocalModelMutationFailed({
     code: failure.code,
     message: failure.message,
     retryable: failure.retryable,
   })
+}
 
 /** True when a load should try shedding Drafter once on GPU VRAM shortfall. */
 export const shouldShedDrafterForVram = (
@@ -153,11 +175,14 @@ export const ModelCommandsLive: Layer.Layer<
    */
   const readyOrFailed = (modelId: ModelId) => instances.changes.pipe(
     Stream.map(({ instances: current }) => current.findLast((instance) => instance.modelId === modelId)),
-    Stream.filter((instance): instance is NonNullable<typeof instance> =>
+    Stream.filter((instance): instance is ModelInstance =>
       instance !== undefined
       && (instance.lifecycle._tag === "Ready" || instance.lifecycle._tag === "Failed")),
     Stream.runHead,
-    Effect.flatMap((instance) => {
+    Effect.flatMap((instance): Effect.Effect<
+      { readonly _tag: "Ready" } | { readonly _tag: "Failed"; readonly failure: LocalModelMutationFailed },
+      LocalModelMutationFailed
+    > => {
       if (Option.isNone(instance)) {
         return Effect.fail(new LocalModelMutationFailed({
           code: "model_load_failed",
@@ -167,7 +192,7 @@ export const ModelCommandsLive: Layer.Layer<
       }
       const lifecycle = instance.value.lifecycle
       if (lifecycle._tag === "Ready") return Effect.succeed({ _tag: "Ready" as const })
-      return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromInstanceFailure(lifecycle.failure) })
+      return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromFailedLifecycle(lifecycle) })
     }),
   )
   /**
@@ -182,7 +207,10 @@ export const ModelCommandsLive: Layer.Layer<
       return instance === undefined || tag === "Ready" || tag === "Failed" || tag === "Stopping"
     }),
     Stream.runHead,
-    Effect.flatMap((instance) => {
+    Effect.flatMap((instance): Effect.Effect<
+      { readonly _tag: "Ready" } | { readonly _tag: "Failed"; readonly failure: LocalModelMutationFailed } | { readonly _tag: "Ended" },
+      LocalModelMutationFailed
+    > => {
       if (Option.isNone(instance)) {
         return Effect.fail(new LocalModelMutationFailed({
           code: "model_load_failed",
@@ -196,7 +224,7 @@ export const ModelCommandsLive: Layer.Layer<
       const lifecycle = instance.value.lifecycle
       if (lifecycle._tag === "Ready") return Effect.succeed({ _tag: "Ready" as const })
       if (lifecycle._tag === "Failed") {
-        return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromInstanceFailure(lifecycle.failure) })
+        return Effect.succeed({ _tag: "Failed" as const, failure: mutationFromFailedLifecycle(lifecycle) })
       }
       return Effect.succeed({ _tag: "Ended" as const })
     }),

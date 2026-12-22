@@ -8,6 +8,7 @@ These are repository-relative **upstream** paths. Check additions and renames as
 
 - Desktop and installer: `desktop/`, `packages/release/native/windows-installer.*`, `packages/release/resources/windows/desktop.nsi`, `packages/release/scripts/build/desktop*.ts` and `build/windows-installer.ps1` under the same scripts directory.
 - Unshipped workspaces and integrations: `packages/acn-dashboard/`, `packages/markdown-cst/`, `integrations/`, `scripts/dev-pi*`, `scripts/prepare-integrations.ts` and `scripts/accept-integrations.ts`.
+- Official Agent V1 and already-deleted packages: `packages/agent/`, files / skills / side-panel sources, and the obsolete trees `packages/ai/`, `providers/`, `tracing/`, `event-core/`, `harness/`, `skills/`, `roles/`, `scratchpad/`, `shell-classifier/`, `dom-extract/`, `vcs/`. Do not restore them. Loopback OTLP stays in `packages/acn/src/tracing.ts` and Rust telemetry.
 - Publication automation: `.github/actions/`, `.github/workflows/`, `.changeset/`, Changesets release scripts and patches, `packaging/docker/`, `packages/release/scripts/docker/` and `.dockerignore`.
 - Hosted documentation: Mintlify pages and navigation under `docs/`. Keep the fork's Markdown runbooks and module map.
 

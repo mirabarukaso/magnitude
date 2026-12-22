@@ -1,6 +1,6 @@
 # Upgrading portable from official main
 
-How to bring official `main` into the `portable` branch without reintroducing removed outbound surfaces, and without replacing portable chat / fork features with upstream linear chat.
+How to bring official `main` into the `portable` branch without reintroducing removed outbound surfaces, and without replacing the portable lightweight Chat tree with official Agent V1 / Session. Judge the incoming delta first: [portable-upgrade-judge.md](./portable-upgrade-judge.md).
 
 Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). Code owners, merge decisions and focused checks: [portable module map](./portable-modules/README.md). Chat protocol: [chat sessions](../packages/acn/docs/chat-sessions.md). Publication is a separate [release workflow](./portable-release.md).
 
@@ -29,7 +29,7 @@ Use a linear rebase for this branch. If a shared branch must retain its publishe
 
 1. Check `git status -sb`, `git worktree list` and `git remote -v`. Start with a clean tree. Here `origin` is `magnitudedev/magnitude` and `fork` is the publishing remote. Verify the URLs, not just the names.
 2. Run `git fetch origin main`. Record the old `main` and `portable` tips, the fetched SHA and `git merge-base portable origin/main`. Save both local tips as uniquely named backup branches. Stop if `git merge-base --is-ancestor main origin/main` fails: local `main` has commits outside the fetched history.
-3. On `main`, run `git merge --ff-only origin/main`. Inspect `git log --oneline portable..main` and `git diff --name-status <base> main`, where `<base>` is the recorded merge base. Classify paths below and run the incoming audit **before** replay.
+3. On `main`, run `git merge --ff-only origin/main`. Inspect `git log --oneline portable..main` and `git diff --name-status <base> main`, where `<base>` is the recorded merge base. Fill the [upgrade judgment](./portable-upgrade-judge.md) **before** creating a temporary branch. If the verdict is `defer`, write the skip mark and stop. Classify remaining paths below and run the incoming audit **before** replay.
 4. Create a temporary branch from the saved `portable` tip. Review `git log --reverse --no-merges <base>..HEAD` and `git log --merges <base>..HEAD`. A linear rebase skips merge commits. For each old merge, inspect `git show --cc <merge>` and compare its tree with both parents. Preserve manual resolutions, including deletions that later patches assume.
 5. On the temporary branch, run `git rebase -i --no-update-refs --no-rebase-merges --onto main <base>`. Keep commits in order; insert `break` at historical merge boundaries when needed to verify the replay. `--no-update-refs` protects the original branches and backups from automatic ref updates.
 6. At each conflict, record `git show -s --oneline REBASE_HEAD` and the unmerged paths from `git status --short` before resolving. During rebase, **ours** is the new base plus already replayed commits; **theirs** is the patch being replayed. Resolve by behavior, not by choosing one side for a whole directory. Pause for product decisions that the rules below do not settle.
@@ -43,8 +43,8 @@ Classify changes by responsibility. A file can contain both upstream engine work
 |------|-------------|--------------------|
 | **A — Core** | `inference/engine/**`, `inference/seismic/**`, catalog, conversion, service residency | Take upstream fixes while preserving local template overrides, cache paths, offline gates and Load behavior. |
 | **B — Portable product** | `scripts/build-portable*.ps1`, `web/src/portable-strip.ts`, `**/portable.rs`, `isPortableRuntime`, OTLP loopback, Measure UX, Drafter hub-free | **Prefer portable.** |
-| **C — Fork features** | [`packages/storage/src/config/config-backup.ts`](../packages/storage/src/config/config-backup.ts), auto-Measure in [`packages/acn/src/model-commands.ts`](../packages/acn/src/model-commands.ts), chat tree / UI | **Prefer portable.** Do **not** replace with `main` linear chat. |
-| **D — Strip** | `.changeset`, `packages/release/**` NSIS / Desktop installer, revived Desktop / CI / Explore / HF / cloud routes, Mintlify `docs/*.mdx` | **Delete or re-gate** per README Removed / Disabled tables. |
+| **C — Fork features** | [`packages/storage/src/config/config-backup.ts`](../packages/storage/src/config/config-backup.ts), auto-Measure in [`packages/acn/src/model-commands.ts`](../packages/acn/src/model-commands.ts), lightweight Chat tree / UI | **Prefer portable.** Do **not** replace with official Agent V1 / Session. |
+| **D — Strip** | `.changeset`, `packages/release/**` NSIS / Desktop installer, revived Desktop / CI / Explore / HF / cloud routes, Mintlify `docs/*.mdx`, Agent V1 (`packages/agent`, files, skills, side panel), packages official `main` already deleted (`ai`, `providers`, `tracing`, `event-core`, `harness`, `skills`, `roles`, `scratchpad`, `shell-classifier`, `dom-extract`, `vcs`) | **Delete or re-gate** per README Removed / Disabled tables. |
 
 ### Verify the candidate
 
@@ -55,13 +55,13 @@ Classify changes by responsibility. A file can contain both upstream engine work
 - Run `git diff --check <old-portable> HEAD`. Distinguish inherited whitespace from new errors; do not trim meaningful context lines in vendored patch files.
 - Report old and new tips, actual conflicts by commit and path, decisions, automatic merges reviewed, excluded changes, audit results and any checks not run.
 
-## Chat quarantine (list only — do not merge ACN chat from main)
+## Chat quarantine (list only — do not merge official Session / Agent)
 
-Portable owns session **tree** protocol (edit / retry siblings, fork, active path). That is specified in [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md). Official `main` in recent ranges often has **no** changes under ACN / web chat; when it does, treat those paths as quarantine.
+Portable owns the lightweight Chat **tree** protocol (edit / retry siblings, fork, active path). That is specified in [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md). Official `main` since Agent V1 uses Session RPC, files, skills and a side panel. Those paths are quarantine: do not take them. Restore portable Chat under `packages/acn/src/chat/`, `packages/storage/src/chat/` and `web/src/components/chat/`.
 
 Use the [session tree and UI paths](./portable-modules/state.md#session-tree--preserve) for quarantine. Take [engine templates, scheduling and grammar](./portable-modules/inference.md#engine-and-templates--upstream) with Tier A, retaining the documented overrides.
 
-After the conflict pass, record a short **Chat quarantine report**: any conflicted quarantine paths, and confirmation that ACN chat stayed on portable. If upstream touched only engine templates, say so explicitly.
+After the conflict pass, record a short **Chat quarantine report**: any conflicted quarantine paths, and confirmation that ACN chat stayed on the portable tree. If upstream touched only engine templates, say so explicitly. If Git deleted portable Chat because official `main` replaced it, restore the portable tree; a clean deletion is not a reason to adopt Agent V1.
 
 Other Tier C contracts: preserve [seed overwrite recovery](./portable-modules/state.md#overwrite-recovery--preserve) and the [one-shot `prices_pending` retry](./portable-modules/inference.md#measure-and-load--override).
 
@@ -88,7 +88,7 @@ Search the incoming delta (`git diff <base> main`) and the resolved tree, includ
 | `cache:clear` / derived-cache scripts | `scripts/clear-derived-cache.ts` | Clears `homedir()/.magnitude` when `MAGNITUDE_HOME` / `MAGNITUDE_DATA_DIR` unset (must use repo scratch or portable data root) |
 | Hub / download without gate | New call sites in `inference/service/models`, ACN HF, CLI pull | Missing `huggingface_hub_disabled` / `isPortableRuntime` refuse |
 | Explore / cloud / update / remote OTLP | web Explore, recommendations, provider catalog, gateways, telemetry | Revived without `PORTABLE_STRIP_*` / loopback / portable no-op |
-| Desktop / CI / Changesets / Mintlify / Docker | `desktop/`, `.github/actions`, `.github/workflows`, `.changeset`, `docs/**/*.mdx`, `windows-installer.c`, `packaging/docker/` | Removed paths or packaging entry points reappear |
+| Desktop / CI / Changesets / Mintlify / Docker / Agent V1 | `desktop/`, `.github/actions`, `.github/workflows`, `.changeset`, `docs/**/*.mdx`, `windows-installer.c`, `packaging/docker/`, `packages/agent`, files / skills / side panel | Removed paths or packaging entry points reappear |
 | Engine delivery | Only `Stage-PortableWindowsLayout` into chosen `PortableRoot` | Compile-time tool writes engine/runtime into default user home |
 | Upgrade output | Both builds call `Assert-PortableStagingRoot` before compilation and again at staging | Seed-only output cannot be reused, or a tree containing `.magnitude/config.backup.json` can be overwritten, deleted or packaged by a build |
 
@@ -118,4 +118,5 @@ Cheapest checks that answer the question first; escalate only if something confl
 
 - Update README Removed / Disabled / Added if the strip set changed.
 - Update the [module map](./portable-modules/README.md#maintenance) when paths, symbols, gates or focused checks change. Keep the tier table and audit aligned with the decisions.
-- Point publish steps at [portable-release.md](./portable-release.md).
+- Append the judgment record in [portable-upgrade-judge.md](./portable-upgrade-judge.md), including a skip mark when the verdict was `defer`.
+- Point publish steps at [portable-release.md](./portable-release.md). GitHub compare of `portable` against official `main` remains large after a rebase.

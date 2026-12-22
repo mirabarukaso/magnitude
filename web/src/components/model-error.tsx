@@ -85,9 +85,10 @@ export const modelCommandNotice = (failure: LocalModelCommandFailure): NoticeCon
   if (Option.isSome(failure.rejection) && failure.rejection.value.code === "memory_shortage") {
     const message = failure.rejection.value.message.trim()
     const gpu = /GPU memory|VRAM/i.test(message)
+    const userFacing = /^(This model needs|Not enough (GPU memory|system memory))/i.test(message)
     return {
       title: gpu ? "Not enough GPU memory right now" : MEMORY_SHORTAGE_TITLE,
-      description: message.length > 0
+      description: userFacing
         ? message.replace(/^Not enough GPU memory \(VRAM\) right now\.\s*/i, "").replace(/^Not enough system memory right now\.\s*/i, "")
         : gpu
           ? "Speculative decoding (Drafter / MTP) needs extra VRAM that cannot be offloaded — disable Drafter or lower context."
@@ -107,5 +108,9 @@ export const modelCommandNotice = (failure: LocalModelCommandFailure): NoticeCon
     case "context": return { title: "The context window wasn’t changed", description: "The model keeps its previous context window. Try again." }
     case "hide": return { title: "Couldn’t hide this model", description: "It is still listed. Try again." }
     case "unhide": return { title: "Couldn’t show this model again", description: "It is still hidden. Try again." }
+    case "assess": return { title: "This model couldn’t be measured", description: "Try measuring it again, or choose another model." }
+    case "projector": return { title: "The vision projector wasn’t changed", description: "The model keeps its previous projector. Try again." }
+    case "chatTemplate": return { title: "The chat template wasn’t changed", description: "The model keeps its previous chat template. Try again." }
+    case "reasoning": return { title: "The reasoning default wasn’t changed", description: "The model keeps its previous reasoning setting. Try again." }
   }
 }

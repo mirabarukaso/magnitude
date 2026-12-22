@@ -464,9 +464,9 @@ export const localModelsConfiguration = (
   })),
   reasoning: Option.some(Object.entries(config.reasoning).flatMap(([modelId, setting]): readonly Native.ReasoningAttachment[] => {
     if (setting === undefined || !isCanonicalModelId(modelId)) return []
-    const reasoning = setting.default === "model" ? { _tag: "Model" as const }
-      : setting.default === "off" ? { _tag: "Off" as const }
-      : { _tag: "Effort" as const, name: setting.default.effort }
+    const reasoning: Native.ReasoningDefaultChoice = setting.default === "model" ? { _tag: "Model" }
+      : setting.default === "off" ? { _tag: "Off" }
+      : { _tag: "Effort", name: setting.default.effort }
     return [{
       modelId,
       reasoning,
