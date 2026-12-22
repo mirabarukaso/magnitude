@@ -56,6 +56,7 @@ A local rebase still does not authorize a push, tag, release, or replacement of 
 | Official `main` | `0db32981877ffe1b3c43e1a54e061568d1c84f7f` (0.3.49) |
 | Local `portable` before upgrade | `c475d3d2d72e4531ff76b0aad521cba23b2694a9` |
 | Merge base | `ba5c8e927dae0c393e7d016fc698ca1f15f0af8d` (0.3.41) |
+| Verified local `portable` | upgrade branch tip after focused checks; moved locally, not pushed |
 | Verdict | `rebase-now` |
 | Skip mark | none — core inference changed |
 
