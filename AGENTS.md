@@ -21,8 +21,10 @@ These rules apply to `portable` and its temporary upgrade branches.
   the working installation lives elsewhere. A seed `config.json` is expected. If the selected
   staging root contains `.magnitude/config.backup.json`, stop and use another output directory.
   Never remove the backup to make a build proceed or clean a live installation.
-- After fetching official `main`, fill the [upgrade judgment](docs/portable-upgrade-judge.md)
-  before any rebase. Skip the rebase when the incoming delta is only UI or already stripped surfaces.
+- After fetching official `main`, read the current milestone in the
+  [upgrade judgment](docs/portable-upgrade-judge.md#current-milestone), then fill that judgment
+  before any rebase. Start the incoming diff at the milestone official SHA. Skip the rebase when
+  the incoming delta is only UI or already stripped surfaces.
 - Follow the [upgrade playbook](docs/portable-merge.md) before and after replaying commits.
   Use the [module map](docs/portable-modules/README.md) for code paths, decisions and focused checks.
   Preserve the portable gates and lightweight Chat tree even when Git merges cleanly. Report actual

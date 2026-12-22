@@ -215,7 +215,7 @@ See the **Removed / Disabled / Added** tables in the [README](../README.md) for 
 
 ## Merging / rebasing upstream
 
-Fetch official `main`, then fill the [upgrade judgment](./portable-upgrade-judge.md) **before** any rebase. Rebase when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, write the skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](./portable-merge.md). Keep the lightweight Chat tree and the RED LINE: builds and serve must not download product assets or touch the default user Magnitude directories.
+Fetch official `main`, read the [current milestone](./portable-upgrade-judge.md#current-milestone), then fill the [upgrade judgment](./portable-upgrade-judge.md) **before** any rebase. Rebase when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, write the skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](./portable-merge.md). Keep the lightweight Chat tree and the RED LINE: builds and serve must not download product assets or touch the default user Magnitude directories.
 
 ## Publishing
 

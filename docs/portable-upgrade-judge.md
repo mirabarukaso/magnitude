@@ -4,6 +4,31 @@ Use this document **after** fetching official `main` and **before** rebasing `po
 
 Playbook: [portable-merge.md](./portable-merge.md). Product comparison: [README](../README.md#vs-main). Module map: [portable-modules/README.md](./portable-modules/README.md).
 
+## Current milestone
+
+This is the alignment point for the next upgrade. Agents must start here. Diff official `main` from the official SHA below. Do not reuse an older portable tip or an older merge base as the start of the next judgment. If a later judgment recorded a **Deferred** official SHA, continue from that deferred SHA instead.
+
+```text
+MILESTONE portable-0.3.49
+official_main 0db32981877ffe1b3c43e1a54e061568d1c84f7f
+official_version 0.3.49
+portable_branch portable
+chat lightweight-tree
+red_line no-product-downloads; no-default-user-magnitude-home
+next_judgment_starts_at official_main
+```
+
+| Key | Value |
+|-----|-------|
+| Milestone | `portable-0.3.49` |
+| Official `main` | `0db32981877ffe1b3c43e1a54e061568d1c84f7f` (0.3.49) |
+| Portable branch | `portable` at the commit that last updated this milestone |
+| Chat contract | Lightweight Chat tree in `packages/acn/src/chat/` and `packages/storage/src/chat/` |
+| RED LINE | No product downloads during build / serve; no I/O on `%USERPROFILE%\.magnitude`, `~/.magnitude` or `%LOCALAPPDATA%\Magnitude` |
+| Next judgment starts at | official `0db32981877ffe1b3c43e1a54e061568d1c84f7f` |
+
+After a later successful upgrade or a recorded skip, replace this block. Keep the previous milestone in a dated record below.
+
 ## Priority
 
 Classify every incoming path. The highest matching class decides.
@@ -15,8 +40,8 @@ Classify every incoming path. The highest matching class decides.
 
 ## Procedure
 
-1. Record official `main` SHA, local `portable` SHA, and `git merge-base portable main`.
-2. If a previous judgment recorded a **Deferred** official SHA, diff from that SHA to the new official tip. Do not treat already skipped UI or stripped surfaces as a fresh reason to rebase.
+1. Read the [current milestone](#current-milestone). Record official `main` SHA, local `portable` SHA, and `git merge-base portable main`.
+2. Diff from the milestone official SHA, or from a later **Deferred** official SHA, to the new official tip. Do not treat already skipped UI or stripped surfaces as a fresh reason to rebase.
 3. List the incoming delta with `git diff --name-status <base-or-deferred-sha> <official-sha>`.
 4. Fill the change table: path, summary, action (`TAKE` / `GATE` / `IGNORE` / `REVIEW`).
 5. Answer the review questions.
