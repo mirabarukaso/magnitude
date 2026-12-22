@@ -3,6 +3,7 @@ import { Option, Schema } from "effect"
 import { describe, expect, it } from "vitest"
 import { ChatAssistantMessage, LiveResponse } from "@magnitudedev/sdk"
 import { ChatActivityStatus } from "./chat/activity"
+import { ChatBranchPager } from "./chat/message-actions"
 import { ChatResponse } from "./chat/response"
 
 const answer = "**Answer**\n\n- One\n- Two\n\n```js\nconst answer = 42\n```"
@@ -82,6 +83,26 @@ describe("Chat presentation", () => {
   it("puts Retry after the time and copy button, revealed on hover with them", () => {
     const html = renderToStaticMarkup(<ChatResponse response={response()} retry={() => {}} notify={() => {}} />)
     expect(html).toMatch(/<span class="chat-message-actions"><time[^>]*>[^<]*<\/time><button[^>]*aria-label="Copy response"[^>]*>.*?<\/button><button type="button" class="chat-message-action" aria-label="Retry response"/)
+  })
+  it("shows the sibling pager as index/count when a response has branches", () => {
+    const html = renderToStaticMarkup(
+      <ChatResponse
+        response={response({ branch: { index: 1, siblings: ["first", "response"] } })}
+        selectBranch={() => {}}
+        notify={() => {}}
+      />,
+    )
+    expect(html).toContain('aria-label="Response branch"')
+    expect(html).toContain("2/2")
+    expect(html).toContain('aria-label="Previous branch"')
+    expect(html).toContain('aria-label="Next branch"')
+  })
+  it("hides the sibling pager on a linear response", () => {
+    const html = renderToStaticMarkup(
+      <ChatResponse response={response()} selectBranch={() => {}} notify={() => {}} />,
+    )
+    expect(html).not.toContain('aria-label="Response branch"')
+    expect(html).not.toContain('aria-label="Previous branch"')
   })
   it("does not execute model HTML, unsafe links or remote images", () => {
     const html = renderToStaticMarkup(
@@ -376,6 +397,18 @@ it("offers a new chat instead of a retry when the chat outgrew the model's serve
     />
   )
   expect(other).toContain('aria-label="Retry response"')
+})
+
+it("renders the previous-version sibling pager as 1/2", () => {
+  const html = renderToStaticMarkup(
+    <ChatBranchPager
+      branch={Option.some({ index: 0, siblings: ["first", "second"] as never })}
+      select={() => {}}
+    />,
+  )
+  expect(html).toContain("1/2")
+  expect(html).toContain('aria-label="Previous branch"')
+  expect(html).toContain('aria-label="Next branch"')
 })
 
 it("says what an engine failure means, and keeps the engine's report collapsed under Details with a copy button", () => {

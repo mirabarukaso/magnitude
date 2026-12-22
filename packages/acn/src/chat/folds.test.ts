@@ -81,6 +81,23 @@ describe("Transcript", () => {
     expect(path.map((m) => m.id)).toEqual([message, second])
     expect(path[1]?.branch).toEqual(Option.some({ index: 1, siblings: [first, second] }))
   })))
+
+  it("rebuilds the active path from an edited user message", () => run(Effect.gen(function* () {
+    const [first, firstReply, second, secondReply, edited, editedReply] = [newId(), newId(), newId(), newId(), newId(), newId()]
+    const { runtime } = yield* folded([
+      sent(first, "One", 0),
+      started(firstReply, 10),
+      finished(firstReply, 20),
+      sent(second, "Two", 30),
+      started(secondReply, 40),
+      finished(secondReply, 50),
+      { ...sent(edited, "One edited", 60), parent: Option.some({ _tag: "root" as const }) },
+      started(editedReply, 70),
+    ])
+    const path = activeTranscript(yield* runtime.read.get(Transcript))
+    expect(path.map((message) => message.id)).toEqual([edited, editedReply])
+    expect(path[0]?.branch).toEqual(Option.some({ index: 1, siblings: [first, edited] }))
+  })))
 })
 
 describe("Live", () => {

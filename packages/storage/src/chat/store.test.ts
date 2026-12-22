@@ -231,6 +231,53 @@ describe("ChatStore layout", () => {
     expect(await withStore((store) => readAll(store, id))).toEqual([first, reply, ...rest])
   })
 
+  it("stores explicit branch parents and a branch selection", async () => {
+    const id = newSession()
+    const edited: MessageSent = {
+      _tag: "message_sent",
+      time: at(5),
+      messageId: newMessage(),
+      text: "edited",
+      attachments: [],
+      parent: Option.some({ _tag: "root" }),
+    }
+    const sibling: ResponseStarted = {
+      _tag: "response_started",
+      time: at(6),
+      responseId: newMessage(),
+      replaces: Option.none(),
+      parent: Option.some({ _tag: "message", id: edited.messageId }),
+      model,
+      reasoningEffort: Option.none(),
+      settings,
+    }
+    const selected = {
+      _tag: "branch_selected" as const,
+      time: at(7),
+      selectionId: newMessage(),
+      nodeId: first.messageId,
+    }
+    await withStore((store) => Effect.zipRight(
+      store.session(id).commit([first, reply]),
+      store.session(id).commit([edited, sibling, selected]),
+    ))
+    const rows = raw((db) => db.query("SELECT type, version, data FROM events ORDER BY position").all()) as Array<{
+      readonly type: string
+      readonly version: number
+      readonly data: string
+    }>
+    expect(rows.slice(2).map(({ type, version, data }) => ({ type, version, data: JSON.parse(data) }))).toEqual([
+      { type: "message_sent", version: 3, data: { messageId: edited.messageId, text: "edited", attachments: [], parent: { type: "root" } } },
+      {
+        type: "response_started",
+        version: 2,
+        data: { responseId: sibling.responseId, parent: { type: "message", id: edited.messageId }, model, settings: storedSettings },
+      },
+      { type: "branch_selected", version: 1, data: { selectionId: selected.selectionId, nodeId: first.messageId } },
+    ])
+    expect(await withStore((store) => readAll(store, id))).toEqual([first, reply, edited, sibling, selected])
+  })
+
   it("refuses event JSON that repeats a value its row's columns own", async () => {
     const owned = ["type", "version", "time"] as const
     const ids = owned.map(newSession)

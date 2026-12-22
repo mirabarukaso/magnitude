@@ -37,6 +37,14 @@ const cases: ReadonlyArray<readonly [SessionEvent, unknown]> = [
     { type: "message_sent", time: epoch, messageId, text: "Hello", attachments: [] },
   ],
   [
+    { _tag: "message_sent", time, messageId, text: "Edited", attachments: [], parent: Option.some({ _tag: "root" }) },
+    { type: "message_sent", time: epoch, messageId, text: "Edited", attachments: [], parent: { type: "root" } },
+  ],
+  [
+    { _tag: "message_sent", time, messageId, text: "Follow-up edit", attachments: [], parent: Option.some({ _tag: "message", id: responseId }) },
+    { type: "message_sent", time: epoch, messageId, text: "Follow-up edit", attachments: [], parent: { type: "message", id: responseId } },
+  ],
+  [
     {
       _tag: "response_started",
       time,
@@ -52,6 +60,26 @@ const cases: ReadonlyArray<readonly [SessionEvent, unknown]> = [
       time: epoch,
       responseId,
       replaces: replaced,
+      model: "qwen3-8b",
+      settings: { systemPrompt: "Be brief.", maxOutputTokens: 512, stop: [] },
+    },
+  ],
+  [
+    {
+      _tag: "response_started",
+      time,
+      responseId,
+      replaces: Option.none(),
+      parent: Option.some({ _tag: "message", id: messageId }),
+      model: "qwen3-8b" as never,
+      reasoningEffort: Option.none(),
+      settings,
+    },
+    {
+      type: "response_started",
+      time: epoch,
+      responseId,
+      parent: { type: "message", id: messageId },
       model: "qwen3-8b",
       settings: { systemPrompt: "Be brief.", maxOutputTokens: 512, stop: [] },
     },

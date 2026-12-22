@@ -8,8 +8,8 @@ import {
   type AgentClient,
   type ApplicationSession,
 } from "@magnitudedev/client-common"
-import { makeSetupModel, providerModelId } from "@magnitudedev/client-common/fixtures/model"
-import { ChatAssistantMessage, InferenceModelsResponseSchema, SessionId, type ChatUpdate, type LocalModelsState } from "@magnitudedev/sdk"
+import { makeSetupModel, providerModelId, streamedReadyResidency } from "@magnitudedev/client-common/fixtures/model"
+import { ChatAssistantMessage, ChatUserMessage, InferenceModelsResponseSchema, SessionId, type ChatUpdate, type LocalModelsState } from "@magnitudedev/sdk"
 import { SessionProvider } from "../session"
 import type { ServiceObservation } from "../service-view"
 import { ChatPage } from "./chat"
@@ -185,6 +185,9 @@ describe("ChatPage startup loading state", () => {
         StartChat: Atom.make(Result.initial()),
         SendChatMessage: Atom.make(Result.initial()),
         RetryChatResponse: Atom.make(Result.initial()),
+        EditChatMessage: Atom.make(Result.initial()),
+        SelectChatBranch: Atom.make(Result.initial()),
+        ForkChat: Atom.make(Result.initial()),
         StopChatResponse: Atom.make(Result.initial()),
         RenameChat: Atom.make(Result.initial()),
       },
@@ -283,5 +286,67 @@ describe("ChatPage startup loading state", () => {
     expect(html).toContain("Hello from the past")
     expect(html).not.toContain("setup-model:gguf:q4")
     expect(html).not.toContain("unavailable")
+  })
+
+  it("defaults a new chat to the model currently loaded here", () => {
+    const firstId = "hf:owner/Alpha-GGUF/Alpha-Q4_K_M.gguf"
+    const first = {
+      ...makeSetupModel(true),
+      modelId: firstId as typeof providerModelId,
+      presentation: { ...makeSetupModel(true).presentation, displayName: "Alpha" },
+    }
+    const loadedBase = makeSetupModel(true)
+    const loaded = {
+      ...loadedBase,
+      acquisitionState: loadedBase.acquisitionState._tag === "Installed"
+        ? { ...loadedBase.acquisitionState, residencyState: streamedReadyResidency(["system"]) }
+        : loadedBase.acquisitionState,
+    }
+    const html = renderChat({
+      observation: { service: Result.success({ _tag: "Ready" }), tray: Option.none(), canRetry: true },
+      servable: Result.success({
+        data: [
+          { ...inferenceModel, id: firstId, name: "Alpha" },
+          { ...inferenceModel, id: providerModelId, name: "Setup Model" },
+        ],
+      }),
+      defaults: Result.success({}),
+      local: Result.success({
+        ...localState(true),
+        models: [first, loaded],
+      }),
+    })
+    expect(html).toContain("Setup Model")
+    expect(html).not.toContain("Alpha")
+  })
+
+  it("shows the sibling pager after an edit creates a branch", () => {
+    const chatId = SessionId.make("branched-chat")
+    const watched = {
+      _tag: "open",
+      chat: { id: chatId, title: "One edited", time: { created: 100, updated: 200 }, running: false },
+      messages: [
+        Schema.decodeUnknownSync(ChatUserMessage)({
+          type: "user",
+          id: "edited",
+          text: "One edited",
+          time: 100,
+          branch: { index: 1, siblings: ["first", "edited"] },
+        }),
+      ],
+      live: Option.none(),
+    }
+    const html = renderChat({
+      observation: { service: Result.success({ _tag: "Ready" }), tray: Option.none(), canRetry: true },
+      servable: Result.success({ data: [inferenceModel] }),
+      defaults: Result.success({}),
+      local: Result.success(localState(true)),
+      chatId,
+      watched: Result.success(watched as unknown as ChatUpdate),
+    })
+    expect(html).toContain("One edited")
+    expect(html).toContain("2/2")
+    expect(html).toContain('aria-label="Previous branch"')
+    expect(html).toContain('aria-label="Next branch"')
   })
 })

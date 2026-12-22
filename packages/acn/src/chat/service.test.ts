@@ -5,6 +5,7 @@ import { Chunk, DateTime, Deferred, Effect, Fiber, Option, Ref, Schema, Stream }
 import { describe, expect, it } from "vitest"
 import { ChatStore } from "@magnitudedev/storage"
 import {
+  applyChatUpdate,
   type Change,
   type ChatAssistantMessage,
   type ChatMessage,
@@ -15,6 +16,7 @@ import {
   responseMetrics,
   type SessionEvent,
   type SessionId,
+  type WatchedChat,
 } from "@magnitudedev/acn-protocol"
 import * as Native from "@magnitudedev/icn-protocol/schemas"
 import { InferenceActivity } from "../inference-activity"
@@ -605,6 +607,128 @@ describe("Chat commands", () => {
       expect(yield* f.memory.events(chatId)).toEqual(Option.none())
       expect((yield* service.list(0, 10)).chats).toEqual([])
     }))
+  })
+
+  it("rebuilds the active path from an edited message and generates from that branch", async () => {
+    const replies = [
+      [text("First"), done()],
+      [text("Second"), done()],
+      [text("Edited reply"), done()],
+    ]
+    let call = 0
+    const f = await fixture(() => Stream.fromIterable(replies[call++]!))
+    const chatId = newChat()
+    const first = payload(chatId, "One")
+    await f.run(Effect.gen(function* () {
+      const service = yield* ChatService
+      yield* service.start(first)
+      yield* ended(service, chatId, first.responseId)
+      const second = payload(chatId, "Two")
+      yield* service.send(second)
+      yield* ended(service, chatId, second.responseId)
+
+      const editedId = newId()
+      const editedResponse = newId()
+      yield* service.edit({
+        chatId,
+        messageId: editedId,
+        of: first.messageId,
+        responseId: editedResponse,
+        text: "One edited",
+        uploads: [],
+        retained: [],
+        model,
+        reasoningEffort: Option.none(),
+        settings,
+      })
+
+      const open = yield* service.watch(chatId).pipe(
+        Stream.scan(Option.none<WatchedChat>(), (previous, update) => Option.some(applyChatUpdate(previous, update))),
+        Stream.filterMap((state) => state),
+        Stream.filter((state) => {
+          if (state._tag !== "open") return false
+          const last = state.messages.at(-1)
+          return last?._tag === "assistant" && last.id === editedResponse && Option.isSome(last.end)
+        }),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.timeout("5 seconds"),
+      )
+      if (open._tag !== "open") throw new Error("expected the edited chat")
+      expect(open.messages.map((message) => message._tag === "user" ? message.text : message.id)).toEqual([
+        "One edited",
+        editedResponse,
+      ])
+      expect(open.messages[0]?.branch).toEqual(Option.some({
+        index: 1,
+        siblings: [first.messageId, editedId],
+      }))
+    }))
+    const editedRequest = f.requests.at(-1)
+    expect(editedRequest?.messages.map((message) => [message.role, "content" in message ? message.content : undefined])).toEqual([
+      ["system", "Be brief."],
+      ["user", "One edited"],
+    ])
+  })
+
+  it("persists an edited sibling through SQLite and rebuilds the active path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "magnitude-chat-edit-"))
+    try {
+      const replies = [
+        [text("First"), done()],
+        [text("Second"), done()],
+        [text("Edited reply"), done()],
+      ]
+      let call = 0
+      const f = await Effect.runPromise(sqliteServiceFixture(() => Stream.fromIterable(replies[call++]!), root))
+      const chatId = newChat()
+      const first = payload(chatId, "One")
+      await f.run(Effect.gen(function* () {
+        const service = yield* ChatService
+        const store = yield* ChatStore
+        yield* service.start(first)
+        yield* ended(service, chatId, first.responseId)
+        const second = payload(chatId, "Two")
+        yield* service.send(second)
+        yield* ended(service, chatId, second.responseId)
+
+        const editedId = newId()
+        const editedResponse = newId()
+        yield* service.edit({
+          chatId,
+          messageId: editedId,
+          of: first.messageId,
+          responseId: editedResponse,
+          text: "One edited",
+          uploads: [],
+          retained: [],
+          model,
+          reasoningEffort: Option.none(),
+          settings,
+        })
+        yield* ended(service, chatId, editedResponse)
+
+        const events = yield* Stream.runCollect(store.session(chatId).read)
+        expect(events.pipe(Chunk.toReadonlyArray).filter((event) => event._tag === "message_sent").at(-1)).toMatchObject({
+          messageId: editedId,
+          text: "One edited",
+          parent: Option.some({ _tag: "root" }),
+        })
+
+        const snapshot = yield* service.watch(chatId).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
+        if (snapshot._tag !== "snapshot") throw new Error("expected snapshot")
+        expect(snapshot.messages.map((message) => message._tag === "user" ? message.text : message.id)).toEqual([
+          "One edited",
+          editedResponse,
+        ])
+        expect(snapshot.messages[0]?.branch).toEqual(Option.some({
+          index: 1,
+          siblings: [first.messageId, editedId],
+        }))
+      }))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it("fails only chat calls when the store fails", async () => {
