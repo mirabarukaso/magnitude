@@ -32,7 +32,7 @@ Keep the CLI [serve update initializer](../../cli/src/commands/serve-runtime.ts)
 
 ## API and telemetry — OVERRIDE
 
-- [ACN route registration](../../packages/acn/src/server.ts) and [inference gateway](../../packages/acn/src/inference-gateway.ts): keep `/inference/v1`, optional `/inference/anthropic`, `/props` and `/inference/props` backed by local ICN. Keep Codex, Hermes and Claude Code proxy registrations out. [Provider catalog](../../packages/acn/src/provider-model-catalog.ts) refresh must not fetch cloud offerings.
+- [ACN route registration](../../packages/acn/src/server.ts) and [inference gateway](../../packages/acn/src/inference-gateway.ts): keep `/inference/v1`, optional `/inference/anthropic`, `/props` and `/inference/props` backed by local ICN. External agents use `/inference/v1`. Keep Codex, Hermes and Claude Code proxy registrations out. Do not register Agent, files or skills RPCs. [Local provider offerings](../../packages/acn/src/local-provider-offerings.ts) must stay local; they must not fetch cloud catalogs.
 - Distinguish inbound LAN access from outbound requests. Preserve the configured listener and key checks in [server tests](../../packages/acn/src/server.test.ts). Do not disable configured non-HF web search when removing cloud inference.
 - [ACN tracing](../../packages/acn/src/tracing.ts) and [Rust telemetry](../../inference/service/server/src/telemetry.rs): check `isLoopbackOtlpEndpoint` and `is_loopback_otlp_endpoint` together. Permit `localhost`, `127.0.0.0/8` and `::1` only.
 

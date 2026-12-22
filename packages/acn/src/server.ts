@@ -1,8 +1,7 @@
 import { BunSqliteDriverLayer } from "@magnitudedev/storage/sqlite/bun"
-import { AgentInferenceLive, Sessions, SessionsLive } from "@magnitudedev/agent"
-import { AgentInferenceObserverLive, AgentSessionListObserverLive, AgentSkillsLive } from "./agent-host"
-import { skillCatalogLayer } from "./skills/service"
-import { ModelDefaultsStoreLive } from "./model-defaults"
+import { ChatInferenceLive } from "./chat/inference"
+import { ChatServiceLive } from "./chat/service"
+import { ChatModelDefaultsStoreLive } from "./chat/model-defaults"
 import {
   BunHttpServer,
   BunFileSystem,
@@ -36,7 +35,7 @@ import {
   Stream,
 } from "effect"
 import {
-  SessionStoreLive,
+  ChatStoreLive,
   StorageLive,
   GlobalStorage,
   makeGlobalStorage,
@@ -89,8 +88,6 @@ import { isPortableRuntime } from "./portable"
 import { refreshPortablePlannerCatalogIfPending } from "./portable-catalog-refresh"
 import { CustomModelCommandsLive } from "./custom-model-commands"
 import { ModelLocationsLive } from "./model-locations"
-import { FileMentionSearcherLive } from "./file-mention-searcher"
-import { FileSystemManagerLive } from "./file-system-manager"
 import { ACN_VERSION } from "./version"
 import { TracingLayer } from "./tracing"
 import {
@@ -313,10 +310,7 @@ export const acnRpcServerOptions = { disableFatalDefects: true } as const
 
 const AcnServicesLayer = (dataDir: string) => {
   const storageLayer = StorageLive.pipe(Layer.provide(VersionLive(ACN_VERSION)))
-  const withSubscriptions = Layer.provideMerge(
-    AcnSubscriptionsLive,
-    Layer.provideMerge(FileSystemManagerLive, storageLayer),
-  )
+  const withSubscriptions = Layer.provideMerge(AcnSubscriptionsLive, storageLayer)
   const withChanges = Layer.provideMerge(AcnChangesLive, withSubscriptions)
   const withHuggingFace = Layer.provideMerge(
     isPortableRuntime(process.env)
@@ -326,20 +320,15 @@ const AcnServicesLayer = (dataDir: string) => {
   )
   const localServices = addLocalInferenceServices(withHuggingFace, dataDir)
   const withUsage = Layer.provideMerge(Layer.merge(ServingUsageLive, InferenceActivityLive), localServices)
-  const withSkills = Layer.provideMerge(skillCatalogLayer(dataDir), withUsage)
-  const withInference = Layer.provideMerge(
-    Layer.mergeAll(AgentInferenceLive, AgentInferenceObserverLive, AgentSessionListObserverLive, AgentSkillsLive),
-    withSkills,
-  )
-  const withSessions = Layer.provideMerge(
-    SessionsLive.pipe(Layer.provide(SessionStoreLive.pipe(Layer.provide(BunSqliteDriverLayer)))),
+  const withInference = Layer.provideMerge(ChatInferenceLive, withUsage)
+  const withChats = Layer.provideMerge(
+    ChatServiceLive.pipe(Layer.provide(ChatStoreLive.pipe(Layer.provide(BunSqliteDriverLayer)))),
     withInference,
   )
-  const withModelCatalog = Layer.provideMerge(Layer.merge(ModelCatalogLive, RecommendationsLive), withSessions)
+  const withModelCatalog = Layer.provideMerge(Layer.merge(ModelCatalogLive, RecommendationsLive), withChats)
   const withCustomModelReconciliation = Layer.provideMerge(CustomModelReconcilerLive, withModelCatalog)
   const withCustomModelCommands = Layer.provideMerge(CustomModelCommandsLive, withCustomModelReconciliation)
-  const withModelCommands = Layer.provideMerge(ModelCommandsLive, withCustomModelCommands)
-  return Layer.provideMerge(FileMentionSearcherLive, withModelCommands)
+  return Layer.provideMerge(ModelCommandsLive, withCustomModelCommands)
 }
 
 const addLocalInferenceServices = <A, E, R>(
@@ -367,7 +356,7 @@ const addLocalInferenceServices = <A, E, R>(
  */
 /** Services that answer for the machine running this ACN: its settings and its harness configuration. */
 const withServerOwnedServices = <A, E, R>(base: Layer.Layer<A, E, R>, host: AcnHostApi, owner: AcnOwnerControl) =>
-  Layer.mergeAll(ServerSettingsLive, ModelDefaultsStoreLive, AcnHarnessConnectionsLive, Layer.succeed(AcnOwner, owner)).pipe(
+  Layer.mergeAll(ServerSettingsLive, ChatModelDefaultsStoreLive, AcnHarnessConnectionsLive, Layer.succeed(AcnOwner, owner)).pipe(
     Layer.provideMerge(base),
     Layer.provide(Layer.succeed(AcnHost, host)),
   )
@@ -1206,7 +1195,6 @@ export const launchAcnServer = (options: AcnServerOptions, owner: AcnOwnerContro
       )
       return {
         subscriptions: Context.get(applicationContext, AcnSubscriptions),
-        sessions: Context.get(applicationContext, Sessions),
         activity,
         icn,
       }
@@ -1235,16 +1223,12 @@ export const launchAcnServer = (options: AcnServerOptions, owner: AcnOwnerContro
     if (Option.isNone(started)) {
       yield* closeServerScopes
     } else {
-      const { subscriptions, sessions, activity, icn } = started.value
+      const { subscriptions, activity, icn } = started.value
       yield* (request.reason === "administrative" ? Effect.logDebug : Effect.logInfo)("ACN shutdown requested").pipe(Effect.annotateLogs({
         reason: request.reason,
         detail: Option.getOrNull(request.safeDetail),
       }))
       yield* boundedShutdownStep(subscriptions.terminate)
-      // Stop in-app agent turns before draining external inference requests: an in-app turn holds
-      // `InferenceActivity` inside `servicesScope` and would otherwise self-deadlock `activity.drain`
-      // for the full timeout instead of cancelling its ICN call cleanly.
-      yield* boundedShutdownStep(sessions.closeAll)
       if (isCooperativeStopReason(request.reason)) {
         const activeBeforeDrain = yield* activity.count
         if (activeBeforeDrain > 0) {

@@ -211,6 +211,7 @@ describe("network access", () => {
       apiKey: Option.some("mag-fixed"),
       requireApiKey: true,
       remoteApp: false,
+      anthropicApi: false,
       allowedHosts: [],
       tls: Option.none(),
       warning: Option.some('Configured network.bind "192.0.2.1" is not available on this computer. Listening on 127.0.0.1 only until you choose an available address and restart.'),

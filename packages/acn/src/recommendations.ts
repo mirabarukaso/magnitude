@@ -288,6 +288,7 @@ export const RecommendationsLive: Layer.Layer<
     get: (developerCountry) => isPortableRuntime(process.env)
       ? Effect.succeed({
           complete: true,
+          picksComplete: true,
           measured: 0,
           rungs: 0,
           models: [],

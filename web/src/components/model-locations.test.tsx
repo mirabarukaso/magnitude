@@ -166,6 +166,7 @@ describe("folder browser", () => {
   const listing: DirectoryListing = {
     path: "/Users/me/models", parent: Option.some("/Users/me"),
     directories: [{ name: "drafts", path: "/Users/me/models/drafts" }],
+    files: [],
   }
   it("lists the parent and the subfolders", () => {
     const html = renderToStaticMarkup(<DirectoryEntries listing={listing} onOpen={() => {}} />)

@@ -174,19 +174,21 @@ describe("the user's models", () => {
 
   it("offers Force load after Measure reports Doesn’t fit, and Measuring… while re-measure runs (portable)", () => {
     const base = makeSetupModel(true)
-    const assessed = base.servingState._tag === "Assessed" && base.servingState.assessment._tag === "Fits"
-      ? base.servingState
-      : (() => { throw new Error("expected Fits fixture") })()
+    if (base.servingState._tag !== "Assessed" || base.servingState.assessment._tag !== "Fits") {
+      throw new Error("expected Fits fixture")
+    }
+    const assessed = base.servingState
+    const fits = base.servingState.assessment
     const doesNotFit: LocalModel = {
       ...base,
       servingState: {
         ...assessed,
         assessment: {
           _tag: "DoesNotFit",
-          assessmentId: assessed.assessment.assessmentId,
-          environmentId: assessed.assessment.environmentId,
-          profile: assessed.assessment.profile,
-          shortfall: assessed.assessment.profile,
+          assessmentId: fits.assessmentId,
+          environmentId: fits.environmentId,
+          profile: fits.profile,
+          shortfall: fits.profile,
           memoryDomains: [],
           totalRequiredBytes: 0,
           deficitBytes: 8_000_000_000,
@@ -340,6 +342,7 @@ describe("the user's models", () => {
       projectorChoice: { _tag: "Auto" },
       projectorPath: Option.none(),
       chatTemplateChoice: { _tag: "Model" },
+      chatTemplatePath: Option.none(),
       reasoningDefault: { _tag: "Model" },
       thinkingBudgetTokens: Option.none(),
       recommendedDrafter: Option.none(),
@@ -401,6 +404,7 @@ describe("the user's models", () => {
       projectorChoice: { _tag: "Auto" },
       projectorPath: Option.none(),
       chatTemplateChoice: { _tag: "Model" },
+      chatTemplatePath: Option.none(),
       reasoningDefault: { _tag: "Model" },
       thinkingBudgetTokens: Option.none(),
       recommendedDrafter: Option.none(),

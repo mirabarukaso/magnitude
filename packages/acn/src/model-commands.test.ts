@@ -263,9 +263,9 @@ describe("load acknowledgement", () => {
     const decode = Schema.decodeUnknownSync(ModelInstancesSnapshot)
     const instances = await Effect.runPromise(SubscriptionRef.make(decode(initial)))
     const slotsRefreshed: string[] = []
-    const run = <A, E>(use: (commands: ModelCommandsApi) => Effect.Effect<A, E>) =>
+    const run = <A, E>(use: (commands: ModelCommandsApi) => Effect.Effect<A, E, IcnProcess | HttpClient.HttpClient>) =>
       Effect.runPromise(Effect.scoped(ModelCommands.pipe(
-        Effect.flatMap(use),
+        Effect.flatMap((commands) => use(commands)),
         Effect.either,
         Effect.provide(ModelCommandsLive),
         Effect.provideService(CustomModelCommands, customCommands),

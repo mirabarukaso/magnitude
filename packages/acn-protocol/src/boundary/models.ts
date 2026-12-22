@@ -39,6 +39,7 @@ import {
   CountryCodeSchema,
   RecommendationsSchema,
 } from "../schemas/model-state"
+import { ProviderIdSchema } from "../schemas/model-ids"
 
 const GetServingUsage = Rpc.make("GetServingUsage", { payload: ServingUsageRequest, success: ServingUsageSnapshot }).pipe(replaySafe)
 
@@ -48,6 +49,14 @@ const ListServableModels = Rpc.make("ListServableModels", {
   success: OpenAiModelsResponse,
   error: ServableModelsUnavailable,
 }).pipe(replaySafe)
+
+const RefreshCatalog = Rpc.make("RefreshModelCatalog", {
+  payload: Schema.Struct({
+    providerId: Schema.optionalWith(ProviderIdSchema, { as: "Option", exact: true }),
+  }),
+  success: Schema.Struct({}),
+  error: Schema.Never,
+}).pipe(atMostOnce)
 
 const GetCatalog = Rpc.make("GetModelCatalog", {
   payload: Schema.Struct({}),
@@ -319,6 +328,7 @@ export const Models = {
   getServingUsage: GetServingUsage,
   listServableModels: ListServableModels,
   getCatalog: GetCatalog,
+  refreshCatalog: RefreshCatalog,
   getRecommendations: GetRecommendations,
   getLocalEnvironment: GetLocalEnvironment,
   syncLocalModel: SyncLocalModel,

@@ -2,7 +2,7 @@
 
 How to refresh `model-planner-inputs.bundle` on the `portable` branch **without** violating the no-download RED LINE on normal build/serve.
 
-Product gates: [portable.md](./portable.md) (RED LINE). Upgrade policy: [portable-merge.md](./portable-merge.md). Loader implementation and [offline regression with a previous bundle](./portable-modules/inference.md#planner-bundle--override).
+Product gates: [portable.md](./portable.md) (RED LINE). Upgrade judgment: [portable-upgrade-judge.md](./portable-upgrade-judge.md). Upgrade policy: [portable-merge.md](./portable-merge.md). Loader implementation and [offline regression with a previous bundle](./portable-modules/inference.md#planner-bundle--override). Catalog and planner bundles stay optional: a rebase may take official catalog metadata, but must not run Hub refresh.
 
 ## Local build input
 

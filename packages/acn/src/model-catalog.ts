@@ -13,6 +13,7 @@ import { LocalProviderOfferings } from "./local-provider-offerings"
 export interface ModelCatalogApi {
   readonly state: Effect.Effect<ModelCatalogState>
   readonly changes: Stream.Stream<void>
+  readonly refresh: Effect.Effect<void>
 }
 
 export class ModelCatalog extends Context.Tag("ModelCatalog")<ModelCatalog, ModelCatalogApi>() {}
@@ -62,5 +63,8 @@ export const ModelCatalogLive: Layer.Layer<
   return ModelCatalog.of({
     state: Effect.zipWith(offerings.catalog, local.state, projectModelCatalog),
     changes: sourceChanges,
+    refresh: local.refresh.pipe(Effect.catchAllCause((cause) => Effect.logWarning("Unable to refresh model catalog").pipe(
+      Effect.annotateLogs({ cause: String(cause) }),
+    ))),
   })
 }))

@@ -2,7 +2,7 @@
 
 How to publish this **unofficial** Windows portable build from a GitHub fork: push `portable`, set it as the default branch, create a Release, then attach the zip you built locally.
 
-Product gates and layout: [portable.md](./portable.md) · Upstream upgrade checks: [portable-merge.md](./portable-merge.md) · Comparison with official `main`: [README](../README.md).
+Product gates and layout: [portable.md](./portable.md) · Upgrade judgment: [portable-upgrade-judge.md](./portable-upgrade-judge.md) · Upstream upgrade checks: [portable-merge.md](./portable-merge.md) · Comparison with official `main`: [README](../README.md).
 
 ## What this is (and is not)
 
@@ -10,7 +10,7 @@ Product gates and layout: [portable.md](./portable.md) · Upstream upgrade check
 |-------------------|----------|
 | Unofficial **portable** Windows CLI + embedded browser UI | Official Magnitude Desktop / NSIS / Linux packages |
 | Extract-and-run zip under a folder you choose (`MAGNITUDE_HOME`) | `%LOCALAPPDATA%` installer or PATH registration |
-| Local GGUF only; no Hugging Face Hub | Hub search / pull / OAuth |
+| Local GGUF only; lightweight Chat; `/inference/v1` for external agents | Hub search / pull / OAuth; official Agent V1, files, skills |
 | Allowed outbound: configured non-HF web search + **loopback-only** OTLP | Hosted updates from magnitude.dev, remote OTLP, cloud gateways |
 
 Upstream source: [magnitudedev/magnitude](https://github.com/magnitudedev/magnitude). License: [Apache-2.0](../LICENSE).
@@ -43,7 +43,7 @@ Optional: verify the zip SHA-256 published in the Release notes before extract.
    git push -u fork portable
    ```
 
-4. In the fork: **Settings → General → Default branch** → set **`portable`**.
+4. In the fork: **Settings → General → Default branch** → set **`portable`**. The fork home page must not use official `main` as the comparison baseline. GitHub compare of `portable` against official `main` stays large because the product surfaces differ; that is expected after a rebase.
 
 5. Optional: disable Issues on the fork (or leave a short Issues template that redirects). Bug reports for Magnitude itself belong at the **official** tracker — see [README](../README.md#support--issues).
 

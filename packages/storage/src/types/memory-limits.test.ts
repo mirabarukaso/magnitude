@@ -20,6 +20,7 @@ describe("memoryLimits config schema and helpers", () => {
       pinnedVersion: Option.none(),
       appearance: Option.none(),
       modelsDirectory: Option.none(),
+      portablePackageVersion: Option.none(),
       devices: Option.none(),
       modelIdleTimeoutMinutes: Option.none(),
       memoryLimits: Option.none(),

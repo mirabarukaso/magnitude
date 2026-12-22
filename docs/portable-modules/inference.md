@@ -4,7 +4,7 @@
 
 ## Engine and templates — UPSTREAM
 
-Take upstream kernels, model families, conversion, compiler, scheduling and grammar changes. `inference/engine/chat/`, `inference/engine/src/chat/` and `inference/engine/templates/` implement inference, not the [ACN session tree](state.md#session-tree--preserve). Review these shared boundaries even on a clean merge:
+Take upstream kernels, model families, conversion, compiler, scheduling and grammar changes. `inference/engine/chat/`, `inference/engine/src/chat/` and `inference/engine/templates/` implement inference, not the [ACN session tree](state.md#session-tree--preserve) and not official Agent V1. Review these shared boundaries even on a clean merge:
 
 - **OVERRIDE:** [host.rs](../../inference/engine/src/host.rs) must keep upstream architecture-aware draft binding alongside `with_chat_template_disabled` and `with_chat_template_source`. Check [template resolution](../../inference/engine/chat/src/templates.rs) and [chat operations](../../inference/engine/src/chat/operations.rs) for new paths that bypass Off or Path.
 - **OVERRIDE:** retain [portable cache precedence](build.md#cache-paths--override) when accepting Seismic changes. Keep Windows compatibility checks separate from hardware measurements.
