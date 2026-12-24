@@ -178,9 +178,9 @@ This branch tracks official [0.3.49](https://github.com/magnitudedev/magnitude/c
 Opened by `serve` (embedded app):
 
 - **Models** — local list, Measure/Load/Stop, context / drafter / mmproj / chat-template / thinking controls
-- **Chat** — portable lightweight Chat, not official Agent V1. A new chat prefers the loaded model if available for chat, otherwise the first servable text model. The picker shows file names. Edit and Retry create siblings; Fork creates a new chat. The context ring opens usage stats. See [chat sessions](../packages/acn/docs/chat-sessions.md).
+- **Chat** — portable lightweight Chat, not official Agent V1. A new chat prefers the loaded model if available for chat, otherwise the first servable text model. The picker lists loaded models first and shows file names. Edit and Retry create siblings; the active node shows a `<index/N>` pager when siblings exist. Fork creates a new chat. Sidebar lists, rename and delete. Stop ends a running turn. The context ring opens usage stats. See [chat sessions](../packages/acn/docs/chat-sessions.md).
 - **API vs Chat** — browser Chat stays on the portable tree. External agents and other front ends use `/inference/v1`. This branch does not provide agent, files or skills.
-- **Appearance** — change font size or **Chat content width** in the composer settings or **Settings → General**. The default maximum is 760 px; enter `-1` for full available width. These preferences are stored in the browser, not in `config.backup.json`.
+- **Appearance** — change font size (S–XXL) or **Chat content width** in the composer settings or **Settings → General**. Font size scales user text, replies, thinking and code through CSS variables. The default maximum width is 760 px; enter `-1` for full available width. These preferences are stored in the browser, not in `config.backup.json`. Later official UI CSS must not override the font-size variables.
 - **Settings** — theme, model locations, network, memory limits (VRAM/RAM); no login-at-startup / hosted update / HF account rows
 - **API** — OpenAI-compatible access hints (Connections renamed for portable)
 
@@ -215,7 +215,7 @@ See the **Removed / Disabled / Added** tables in the [README](../README.md) for 
 
 ## Merging / rebasing upstream
 
-Fetch official `main`, read the [current milestone](./portable-upgrade-judge.md#current-milestone), then fill the [upgrade judgment](./portable-upgrade-judge.md) **before** any rebase. Rebase when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, write the skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](./portable-merge.md). Keep the lightweight Chat tree and the RED LINE: builds and serve must not download product assets or touch the default user Magnitude directories.
+Fetch official `main`, read the [current milestone](./portable-upgrade-judge.md#current-milestone), then fill the [upgrade judgment](./portable-upgrade-judge.md) **before** any rebase. Rebase when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, write the skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](./portable-merge.md), then the [rebase follow-up skill](../.cursor/skills/portable-rebase-followup/SKILL.md): strip unrelated surfaces, take core upgrades, and keep Chat. Keep the lightweight Chat tree and the RED LINE: builds and serve must not download product assets or touch the default user Magnitude directories.
 
 ## Publishing
 

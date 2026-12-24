@@ -7,7 +7,9 @@ for checks and measurements on hardware. See `inference/AGENTS.md` for engine wo
 Chat sessions (event log, message tree / active path, edit·retry siblings, fork, watch diffs) are
 specified in [`packages/acn/docs/chat-sessions.md`](packages/acn/docs/chat-sessions.md). Read that
 before changing chat protocol or folds. On rebase conflicts prefer the portable lightweight Chat
-tree over official Agent V1 / Session.
+tree over official Agent V1 / Session. After a portable rebase, follow
+[`.cursor/skills/portable-rebase-followup/SKILL.md`](.cursor/skills/portable-rebase-followup/SKILL.md):
+strip unrelated surfaces, take core upgrades, and keep the full Chat contract.
 
 ## Portable safeguards
 
@@ -27,6 +29,7 @@ These rules apply to `portable` and its temporary upgrade branches.
   the incoming delta is only UI or already stripped surfaces.
 - Follow the [upgrade playbook](docs/portable-merge.md) before and after replaying commits.
   Use the [module map](docs/portable-modules/README.md) for code paths, decisions and focused checks.
+  After replay, run the [rebase follow-up skill](.cursor/skills/portable-rebase-followup/SKILL.md).
   Preserve the portable gates and lightweight Chat tree even when Git merges cleanly. Report actual
   conflicts separately from automatic merges. Stop for a decision if product behavior is ambiguous.
 - A local rebase does not authorize a push, tag, release or replacement of a running installation.

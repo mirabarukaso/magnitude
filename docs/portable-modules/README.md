@@ -1,6 +1,6 @@
 # Portable module map
 
-Use this index after the [upgrade judgment](../portable-upgrade-judge.md) and twice during the [upgrade playbook](../portable-merge.md): classify the incoming changes before replay, then inspect the resulting code, including clean merges. The [product comparison](../../README.md#vs-main) defines what ships. These notes identify where the behavior lives and how to check it.
+Use this index after the [upgrade judgment](../portable-upgrade-judge.md) and twice during the [upgrade playbook](../portable-merge.md): classify the incoming changes before replay, then inspect the resulting code, including clean merges. After replay, the [rebase follow-up skill](../../.cursor/skills/portable-rebase-followup/SKILL.md) strips unrelated surfaces, takes core upgrades and checks the [Chat keep list](../../.cursor/skills/portable-rebase-followup/chat-keep.md). The [product comparison](../../README.md#vs-main) defines what ships. These notes identify where the behavior lives and how to check it.
 
 ## Find the affected boundary
 

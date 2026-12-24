@@ -15,6 +15,7 @@ License: [Apache-2.0](LICENSE) (same as upstream).
 | [docs/openai-api.md](docs/openai-api.md) | OpenAI-compatible routes and examples |
 | [docs/portable-upgrade-judge.md](docs/portable-upgrade-judge.md) | Decide whether incoming official `main` needs a rebase |
 | [docs/portable-merge.md](docs/portable-merge.md) | Upgrade from `main`, preserve portable changes and verify the result |
+| [`.cursor/skills/portable-rebase-followup`](.cursor/skills/portable-rebase-followup/SKILL.md) | After a rebase: strip unrelated surfaces, take core upgrades, keep Chat |
 | [docs/portable-release.md](docs/portable-release.md) | Fork, default branch, GitHub Release, checksums, smoke test |
 
 ## Download and run
@@ -78,7 +79,7 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 | Browser UI | Models, lightweight Chat, Settings and API (no Explore / HF / Desktop update chrome, no Agent / files / skills) |
 | On-demand Measure | **Measure** = fast fit check; first **Load** does hardware measurement + kernel compile (one-time). **Est. tok/s** refreshes from observed decode after each finished generation (even after Measure/`Estimated`). VRAM/RAM change → Measure again. Load refused with `prices_pending` → auto-Measure once + retry Load |
 | Config overwrite safety | Complete `config.json` mirrored to `config.backup.json`; portable seed overwrite restored from backup on start |
-| Chat | Portable keeps the lightweight Chat tree, not official Agent V1 / Session. New chats prefer the loaded model. Edit/retry creates siblings; Fork starts a new chat. Adjustable font size and content width, context gauge and thinking controls — [chat sessions](packages/acn/docs/chat-sessions.md) |
+| Chat | Portable keeps the lightweight Chat tree, not official Agent V1 / Session. New chats prefer the loaded model. Edit/retry creates siblings with a `<index/N>` pager; Fork starts a new chat. Sidebar list, rename and delete. Adjustable S–XXL font size and content width, context gauge and thinking controls — [chat sessions](packages/acn/docs/chat-sessions.md) |
 | Local file picks | Projector / chat-template Path choices with browser file picker |
 | OpenAI surface | `/inference/v1` + llama-style `/props` for local clients and external agents. The service does not run an agent. See `docs/openai-api.md` |
 | Non-HF web search | Exa-style tool search when configured (not Hugging Face) |
@@ -88,7 +89,7 @@ Do not use this fork’s issue tracker for upstream product bugs. For portable-p
 
 Repo-wide agent guidance remains in [AGENTS.md](AGENTS.md) and package READMEs.
 
-**Upgrading from `main`:** fetch official `main`, read the [current milestone](docs/portable-upgrade-judge.md#current-milestone), then run the [upgrade judgment](docs/portable-upgrade-judge.md). Diff from that milestone official SHA. Rebase only when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, record a skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](docs/portable-merge.md) and the [portable module map](docs/portable-modules/README.md). Back up both branches, fast-forward local `main` from the official remote and rebase on a temporary branch. Compare the result with both the old `portable` and new `main` before moving `portable`. Publishing is separate. GitHub compare of `portable` against official `main` stays large: the product surfaces differ. Keep the fork default branch on `portable`.
+**Upgrading from `main`:** fetch official `main`, read the [current milestone](docs/portable-upgrade-judge.md#current-milestone), then run the [upgrade judgment](docs/portable-upgrade-judge.md). Diff from that milestone official SHA. Rebase only when core inference or the shared runtime portable still ships has changed. If the incoming delta is only UI or already stripped surfaces, record a skip mark and stop. When a rebase is warranted, follow the [upgrade playbook](docs/portable-merge.md), the [portable module map](docs/portable-modules/README.md) and the [rebase follow-up skill](.cursor/skills/portable-rebase-followup/SKILL.md). Back up both branches, fast-forward local `main` from the official remote and rebase on a temporary branch. Compare the result with both the old `portable` and new `main` before moving `portable`. Publishing is separate. GitHub compare of `portable` against official `main` stays large: the product surfaces differ. Keep the fork default branch on `portable`.
 
 **RED LINE:** build, packaging and serve must not download product assets or access the default user Magnitude directories. [Planner bundles](docs/portable-planner-bundle.md) are local inputs; upgrade notices are hints only. Build [upgrade files](docs/portable.md#build-and-clean) under `release/portable-windows/` and copy them to a separate installation.
 

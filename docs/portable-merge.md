@@ -2,7 +2,7 @@
 
 How to bring official `main` into the `portable` branch without reintroducing removed outbound surfaces, and without replacing the portable lightweight Chat tree with official Agent V1 / Session. Judge the incoming delta first: [portable-upgrade-judge.md](./portable-upgrade-judge.md).
 
-Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). Code owners, merge decisions and focused checks: [portable module map](./portable-modules/README.md). Chat protocol: [chat sessions](../packages/acn/docs/chat-sessions.md). Publication is a separate [release workflow](./portable-release.md).
+Gates and product intent: root [README](../README.md) and [portable.md](./portable.md). Code owners, merge decisions and focused checks: [portable module map](./portable-modules/README.md). Chat protocol: [chat sessions](../packages/acn/docs/chat-sessions.md). After replay, follow the [rebase follow-up skill](../.cursor/skills/portable-rebase-followup/SKILL.md): strip unrelated surfaces, take core upgrades, and keep the full Chat contract in [chat-keep.md](../.cursor/skills/portable-rebase-followup/chat-keep.md). Publication is a separate [release workflow](./portable-release.md).
 
 ## Allowed outbound (only)
 
@@ -33,7 +33,7 @@ Use a linear rebase for this branch. If a shared branch must retain its publishe
 4. Create a temporary branch from the saved `portable` tip. Review `git log --reverse --no-merges <base>..HEAD` and `git log --merges <base>..HEAD`. A linear rebase skips merge commits. For each old merge, inspect `git show --cc <merge>` and compare its tree with both parents. Preserve manual resolutions, including deletions that later patches assume.
 5. On the temporary branch, run `git rebase -i --no-update-refs --no-rebase-merges --onto main <base>`. Keep commits in order; insert `break` at historical merge boundaries when needed to verify the replay. `--no-update-refs` protects the original branches and backups from automatic ref updates.
 6. At each conflict, record `git show -s --oneline REBASE_HEAD` and the unmerged paths from `git status --short` before resolving. During rebase, **ours** is the new base plus already replayed commits; **theirs** is the patch being replayed. Resolve by behavior, not by choosing one side for a whole directory. Pause for product decisions that the rules below do not settle.
-7. Finish the strip, [verify the candidate](#verify-the-candidate) and run the [focused checks](#smoke-after-upgrade). Only then move local `portable` to the verified commit, provided the old tip has not changed. Keep the backups. If the fork still has the old history, follow the [publication precautions](./portable-release.md#publishing-after-a-rebase).
+7. Finish the strip, restore the Chat keep list, [verify the candidate](#verify-the-candidate) and run the [focused checks](#smoke-after-upgrade). Use the [rebase follow-up skill](../.cursor/skills/portable-rebase-followup/SKILL.md) for that pass. Only then move local `portable` to the verified commit, provided the old tip has not changed. Keep the backups. If the fork still has the old history, follow the [publication precautions](./portable-release.md#publishing-after-a-rebase).
 
 ## Tiered upgrade workflow (A–D)
 
@@ -57,7 +57,7 @@ Classify changes by responsibility. A file can contain both upstream engine work
 
 ## Chat quarantine (list only — do not merge official Session / Agent)
 
-Portable owns the lightweight Chat **tree** protocol (edit / retry siblings, fork, active path). That is specified in [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md). Official `main` since Agent V1 uses Session RPC, files, skills and a side panel. Those paths are quarantine: do not take them. Restore portable Chat under `packages/acn/src/chat/`, `packages/storage/src/chat/` and `web/src/components/chat/`.
+Portable owns the lightweight Chat **tree** protocol (edit / retry siblings, `<index/N>` pager, fork, active path). That is specified in [`packages/acn/docs/chat-sessions.md`](../packages/acn/docs/chat-sessions.md). Browser keep items, including loaded-model new chats and S–XXL font size, are listed in [chat-keep.md](../.cursor/skills/portable-rebase-followup/chat-keep.md). Official `main` since Agent V1 uses Session RPC, files, skills and a side panel. Those paths are quarantine: do not take them. Restore portable Chat under `packages/acn/src/chat/`, `packages/storage/src/chat/` and `web/src/components/chat/`. A clean Git merge of official Chat CSS is not enough: later rules must not override `--chat-font-size`.
 
 Use the [session tree and UI paths](./portable-modules/state.md#session-tree--preserve) for quarantine. Take [engine templates, scheduling and grammar](./portable-modules/inference.md#engine-and-templates--upstream) with Tier A, retaining the documented overrides.
 
@@ -101,7 +101,7 @@ Review all four boundaries, including clean merges. Follow the linked source and
 1. [Build and distribution](./portable-modules/build.md) — removed trees and their references, hosted installer guards, portable-only packaging, staging and cache isolation.
 2. [Runtime and network](./portable-modules/runtime.md) — aligned detection, no Hub, Explore, external discovery, hosted updates, engine downloads, cloud routes or remote OTLP.
 3. [Inference and models](./portable-modules/inference.md) — re-check offline Context, Drafter and `model_target` every upgrade. For catalog, lock or loader changes, run the [previous-bundle regression](./portable-modules/inference.md#planner-bundle--override).
-4. [Persistent state and chat](./portable-modules/state.md) — config recovery, notice-only upgrades, session replay and branch controls.
+4. [Persistent state and chat](./portable-modules/state.md) — config recovery, notice-only upgrades, session replay, branch controls and Chat appearance. Confirm every item in [chat-keep.md](../.cursor/skills/portable-rebase-followup/chat-keep.md).
 
 ## Smoke after upgrade
 
@@ -110,13 +110,13 @@ Cheapest checks that answer the question first; escalate only if something confl
 1. **Isolation** — use disposable data under a dedicated `MAGNITUDE_HOME`. Check CLI, ACN and engine detection and the UI strip flags. Test `portable external discovery` in `packages/acn/src/icn/discovery-roots.test.ts`.
 2. **`config.backup`** — `bun test src/config/storage.test.ts` under `packages/storage` (backup + restore after portable seed overwrite).
 3. **`prices_pending`** — `bun test src/model-commands.test.ts` under `packages/acn` (auto-Measure once + Load retry).
-4. **Chat and models** — target `src/chat/folds.test.ts`, sibling and branch-selection cases in `src/chat/commands.test.ts`, and `src/observed-decode-speed.test.ts` under `packages/acn`. In `web`, check portable Measure / Force load and advisory Context cases in `owned-models.test.tsx` and `context-picker.test.tsx`.
+4. **Chat and models** — ACN and storage tests use `bun --bun vitest`. Target `src/chat/folds.test.ts`, sibling, edit-path and branch-selection cases in `src/chat/commands.test.ts`, parent round-trips, and `src/observed-decode-speed.test.ts` under `packages/acn`. In `web`, check portable Measure / Force load and advisory Context cases in `owned-models.test.tsx` and `context-picker.test.tsx`, plus Chat pager, loaded-model new chat and keep items in `chat.test.tsx` / `chat-loading.test.tsx`. After a CSS merge, confirm S–XXL still scales transcript text.
 5. **Windows compilation** — follow [inference guidance](../inference/AGENTS.md) for OS changes. On a native x64 MSVC host with cached dependencies, run `cargo check --locked --offline -p magnitude-service-server -p magnitude-kernel-formation -p magnitude-engine-cli` from `inference/` in a VS developer shell. Record the target used. A compile check is not a model or zip smoke test.
 6. **Before publishing** — run the [release smoke checks](./portable-release.md#smoke-before-publish) on an isolated copy. Follow [AGENTS.md](../AGENTS.md#running-checks-and-measurements) for hardware checks.
 
 ## Docs after an upgrade
 
 - Update README Removed / Disabled / Added if the strip set changed.
-- Update the [module map](./portable-modules/README.md#maintenance) when paths, symbols, gates or focused checks change. Keep the tier table and audit aligned with the decisions.
+- Update the [module map](./portable-modules/README.md#maintenance) when paths, symbols, gates or focused checks change. Keep the tier table and audit aligned with the decisions. Update [chat-sessions.md](../packages/acn/docs/chat-sessions.md) and the [Chat keep list](../.cursor/skills/portable-rebase-followup/chat-keep.md) when Chat behavior itself changed.
 - Append the judgment record in [portable-upgrade-judge.md](./portable-upgrade-judge.md), including a skip mark when the verdict was `defer`.
 - Point publish steps at [portable-release.md](./portable-release.md). GitHub compare of `portable` against official `main` remains large after a rebase.

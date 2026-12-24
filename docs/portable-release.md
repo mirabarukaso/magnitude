@@ -108,7 +108,7 @@ For changes to packaging or the launcher, review the [build and distribution bou
 - Add a local model folder; row lists without Hub/Explore.
 - **Measure** → **Load**; Context dialog loads; Drafter lists built-in / on-disk only (no Hugging Face paste copy).
 - Optional: with standing prices cleared, click **Load** and confirm auto-Measure + retry (console note about `prices pending`).
-- Start a new chat with a chat-capable model loaded. Confirm it is selected, send a turn, open the context gauge and check Edit / Retry siblings and Fork. Verify that changing chat width in the composer also updates Settings.
+- Start a new chat with a chat-capable model loaded. Confirm it is selected, send a turn, open the context gauge and check Edit / Retry siblings, the `<index/N>` pager and Fork. Change S–XXL font size and confirm user text, replies, thinking and code scale. Verify that changing chat width in the composer also updates Settings.
 - Overwrite-upgrade path: with a customized `.magnitude/config.json` and a prior `config.backup.json`, replace `config.json` with the portable seed and restart — config should restore from backup.
 - Confirm no unexpected outbound (no HF Hub; OTLP only if you pointed a loopback collector).
 

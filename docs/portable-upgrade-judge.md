@@ -2,7 +2,7 @@
 
 Use this document **after** fetching official `main` and **before** rebasing `portable`. Classify the incoming delta first. A rebase is expensive and reintroduces official surfaces that this fork strips; skip it when the incoming work cannot improve local inference or the shared runtime portable still ships.
 
-Playbook: [portable-merge.md](./portable-merge.md). Product comparison: [README](../README.md#vs-main). Module map: [portable-modules/README.md](./portable-modules/README.md).
+Playbook: [portable-merge.md](./portable-merge.md). Product comparison: [README](../README.md#vs-main). Module map: [portable-modules/README.md](./portable-modules/README.md). After a rebase, the [follow-up skill](../.cursor/skills/portable-rebase-followup/SKILL.md) strips unrelated surfaces, takes core upgrades and keeps Chat.
 
 ## Current milestone
 
@@ -65,7 +65,7 @@ Deferred: official <sha> has no core inference delta
 
 | Verdict | Meaning | Next step |
 |---------|---------|-----------|
-| `rebase-now` | Core inference or required shared runtime changed | Follow [portable-merge.md](./portable-merge.md) on a temporary branch |
+| `rebase-now` | Core inference or required shared runtime changed | Follow [portable-merge.md](./portable-merge.md) on a temporary branch, then the [rebase follow-up skill](../.cursor/skills/portable-rebase-followup/SKILL.md) |
 | `defer` | Incoming delta is only UI, Agent, Desktop, CI, or other stripped surfaces | Write the skip mark. Do not rebase |
 | `review` | Shared runtime changed, but the product effect is unclear | Inspect the listed paths, then choose `rebase-now` or `defer` |
 
