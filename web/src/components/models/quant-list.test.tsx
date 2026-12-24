@@ -272,7 +272,7 @@ describe("visibleLadderRungs", () => {
     expect(fitLabel(unassessed)).toBe("Not assessed")
     expect(fitLabel(unsupported)).toBe("Unsupported")
     expect(fitLabel(doesNotFit)).toBe("Doesn’t fit")
-    expect(fitLabel(fitsNoSpeed)).toBe("Speed unavailable")
+    expect(fitLabel(fitsNoSpeed)).toBe("After first load")
     expect(fitLabel(measuring)).toBe("Measuring…")
 
     const unassessedHtml = renderToStaticMarkup(

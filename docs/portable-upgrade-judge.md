@@ -9,9 +9,9 @@ Playbook: [portable-merge.md](./portable-merge.md). Product comparison: [README]
 This is the alignment point for the next upgrade. Agents must start here. Diff official `main` from the official SHA below. Do not reuse an older portable tip or an older merge base as the start of the next judgment. If a later judgment recorded a **Deferred** official SHA, continue from that deferred SHA instead.
 
 ```text
-MILESTONE portable-0.3.49
-official_main 0db32981877ffe1b3c43e1a54e061568d1c84f7f
-official_version 0.3.49
+MILESTONE portable-0.3.51
+official_main b7cd1c34201d93cfe3d48fa74602664d73d9f9f1
+official_version 0.3.51
 portable_branch portable
 chat lightweight-tree
 red_line no-product-downloads; no-default-user-magnitude-home
@@ -20,12 +20,12 @@ next_judgment_starts_at official_main
 
 | Key | Value |
 |-----|-------|
-| Milestone | `portable-0.3.49` |
-| Official `main` | `0db32981877ffe1b3c43e1a54e061568d1c84f7f` (0.3.49) |
+| Milestone | `portable-0.3.51` |
+| Official `main` | `b7cd1c34201d93cfe3d48fa74602664d73d9f9f1` (0.3.51) |
 | Portable branch | `portable` at the commit that last updated this milestone |
 | Chat contract | Lightweight Chat tree in `packages/acn/src/chat/` and `packages/storage/src/chat/` |
 | RED LINE | No product downloads during build / serve; no I/O on `%USERPROFILE%\.magnitude`, `~/.magnitude` or `%LOCALAPPDATA%\Magnitude` |
-| Next judgment starts at | official `0db32981877ffe1b3c43e1a54e061568d1c84f7f` |
+| Next judgment starts at | official `b7cd1c34201d93cfe3d48fa74602664d73d9f9f1` |
 
 After a later successful upgrade or a recorded skip, replace this block. Keep the previous milestone in a dated record below.
 
@@ -70,6 +70,40 @@ Deferred: official <sha> has no core inference delta
 | `review` | Shared runtime changed, but the product effect is unclear | Inspect the listed paths, then choose `rebase-now` or `defer` |
 
 A local rebase still does not authorize a push, tag, release, or replacement of a running installation.
+
+---
+
+## Record: official 0.3.49 → 0.3.51
+
+| Field | Value |
+|-------|-------|
+| Date | 2026-12-24 |
+| Official `main` | `b7cd1c34201d93cfe3d48fa74602664d73d9f9f1` (0.3.51) |
+| Local `portable` before upgrade | `3c17b31c841f838bffa8dd09631c3de06cefd19b` |
+| Merge base | `0db32981877ffe1b3c43e1a54e061568d1c84f7f` (0.3.49) |
+| Verified local `portable` | upgrade branch tip after focused checks; moved locally, not pushed |
+| Verdict | `rebase-now` |
+| Skip mark | none — core inference changed |
+
+### Incoming change summary
+
+| Class | Summary | Action |
+|-------|---------|--------|
+| 1. Core algorithm | Engine, Seismic, kernels, executor, templates and residency moved, including Elastic EQ1–EQ8 and fused RHT256 | TAKE, then restore portable Off/Path template overrides, Hub refuse, cache roots and Measure / Load |
+| 2. Shared runtime | Models, TLS / IPv6 network access, Elastic quant labels, local planner-bundle build input, launcher 0.3.51 | TAKE with portable gates; keep Measure / Load, Force load, advisory Context and config backup |
+| 3. Portable contracts | Official Chat remains Agent V1 / Session / files / skills | GATE. Keep the lightweight Chat tree |
+| 4. Removed / unrelated | Desktop, CI, Changesets, Mintlify, installer, Explore, Hub, hosted updates | IGNORE / REMOVE. New files under deleted paths were stripped, including `.changeset/feat-elastic-quantization.md` |
+
+### Review answers
+
+- Core inference changed: yes.
+- Catalog / lock: unchanged in this delta. Do not refresh the planner bundle during the upgrade.
+- Chat / Agent: keep portable lightweight Chat. Official Agent stays out of scope.
+- RED LINE: official installer, Hub, discovery, update and default-home paths still need the portable gates after rebase.
+
+### Decision
+
+`rebase-now`. After replay, strip revived official surfaces, restore Chat and RED LINE gates, then verify.
 
 ---
 

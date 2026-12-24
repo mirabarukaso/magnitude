@@ -604,7 +604,7 @@ describe.skipIf(Bun.which("openssl") === null)("network.tls", () => {
     try {
       const tls = await makeCertificate(dir, "server", external)
       const network: NetworkAccess = {
-        enabled: true, bind: external, apiKey: Option.some("mag-tls-key"), requireApiKey: true, remoteApp: true, allowedHosts: [], tls: Option.some(tls), warning: Option.none(),
+        enabled: true, bind: external, apiKey: Option.some("mag-tls-key"), requireApiKey: true, remoteApp: true, anthropicApi: false, allowedHosts: [], tls: Option.some(tls), warning: Option.none(),
       }
       const signedIn = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
         const router = yield* HttpLayerRouter.make

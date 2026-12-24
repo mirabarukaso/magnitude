@@ -150,7 +150,7 @@ Portable mode does **not** scan Hugging Face / LM Studio / llama.cpp / Ollama ca
 
 ## Models
 
-This branch tracks official [0.3.49](https://github.com/magnitudedev/magnitude/commit/0db32981877ffe1b3c43e1a54e061568d1c84f7f). Supply compatible GGUF files and any separate projector or drafter locally. Catalog / planner-bundle files stay optional local inputs.
+This branch tracks official [0.3.51](https://github.com/magnitudedev/magnitude/commit/b7cd1c34201d93cfe3d48fa74602664d73d9f9f1). Supply compatible GGUF files and any separate projector or drafter locally. Catalog / planner-bundle files stay optional local inputs.
 
 - **Discovery:** local folders only (`modelsDirectory` / `MAGNITUDE_MODELS_DIR` / configured paths). Adding a folder **lists** models; it does **not** start Measuring or a full assessment pass.
 - **No first-run “Start with a model”** onboarding screen on this branch.
